@@ -1,0 +1,5 @@
+[
+  { "crop_name": "Tomato", "min_ph": 5.5, "max_ph": 7.5, "water_need": "medium", "seasons": ["Rabi", "Kharif"] },
+  { "crop_name": "Finger Millet (Ragi)", "min_ph": 5.0, "max_ph": 8.0, "water_need": "low", "seasons": ["Kharif", "Rabi"] },
+  { "crop_name": "French Beans", "min_ph": 5.8, "max_ph": 7.2, "water_need": "medium", "seasons": ["Rabi", "Summer"] }
+]

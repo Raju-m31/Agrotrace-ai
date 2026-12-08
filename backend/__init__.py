@@ -1,0 +1,1 @@
+"""AgroTrace AI backend package."""

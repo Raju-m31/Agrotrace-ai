@@ -1,0 +1,10 @@
+[
+  {
+    "plot_id": "KA-BLR-01",
+    "label": "Devanahalli Cluster Plot A",
+    "region": "Bengaluru Rural",
+    "lat": 13.2846,
+    "lon": 77.6078,
+    "regional_soil_index": { "ph": 6.4, "nitrogen": 210, "phosphorus": 18, "potassium": 195 }
+  }
+]

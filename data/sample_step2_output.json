@@ -1,0 +1,50 @@
+{
+  "plot_id": "KA-BLR-01",
+  "region": "Bengaluru Rural",
+  "coordinates": { "lat": 13.2846, "lon": 77.6078 },
+  "constraints": {
+    "area_acres": 4.5,
+    "water_availability": "medium",
+    "budget_inr": 45000,
+    "season": "Rabi"
+  },
+  "soil_profile": {
+    "source": "regional_soil_index_fallback",
+    "ph": 6.4,
+    "nitrogen": 210,
+    "phosphorus": 18,
+    "potassium": 195,
+    "moisture_pct": 24.0
+  },
+  "weather_climate": {
+    "avg_temp_c": 24.8,
+    "forecast_rain_mm": 38.0,
+    "climate_flags": ["mild_dry_spell_risk"]
+  },
+  "candidate_crops": [
+    {
+      "crop_name": "Tomato",
+      "fit_score": 0.86,
+      "yield_range_quintals": { "low": 160, "expected": 210, "high": 250 },
+      "estimated_cost_inr": 38000,
+      "risk_flags": ["heat_spike_sensitivity"],
+      "risk_reasons": ["Daytime highs near 31C during flowering can reduce fruit set."]
+    },
+    {
+      "crop_name": "Finger Millet (Ragi)",
+      "fit_score": 0.84,
+      "yield_range_quintals": { "low": 11, "expected": 14, "high": 17 },
+      "estimated_cost_inr": 19000,
+      "risk_flags": ["low_risk"],
+      "risk_reasons": ["Strong tolerance for medium water availability and regional soil pH."]
+    },
+    {
+      "crop_name": "French Beans",
+      "fit_score": 0.79,
+      "yield_range_quintals": { "low": 32, "expected": 40, "high": 48 },
+      "estimated_cost_inr": 31000,
+      "risk_flags": ["moisture_deficit_watch"],
+      "risk_reasons": ["Requires steady irrigation during pod filling."]
+    }
+  ]
+}

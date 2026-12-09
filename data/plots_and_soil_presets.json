@@ -1,10 +1,98 @@
 [
   {
     "plot_id": "KA-BLR-01",
-    "label": "Devanahalli Cluster Plot A",
+    "label": "Devanahalli Cluster Plot (South Interior - Bengaluru Rural)",
     "region": "Bengaluru Rural",
     "lat": 13.2846,
     "lon": 77.6078,
     "regional_soil_index": { "ph": 6.4, "nitrogen": 210, "phosphorus": 18, "potassium": 195 }
+  },
+  {
+    "plot_id": "KA-HAS-01",
+    "label": "Lakkuru / Hassan Cluster Plot (Southern Transition - Hassan)",
+    "region": "Hassan",
+    "lat": 13.0072,
+    "lon": 76.0962,
+    "regional_soil_index": { "ph": 6.2, "nitrogen": 225, "phosphorus": 20, "potassium": 210 }
+  },
+  {
+    "plot_id": "KA-KLR-01",
+    "label": "Kolar Horticulture Plot (Eastern Dry Zone - Kolar)",
+    "region": "Kolar",
+    "lat": 13.1362,
+    "lon": 78.1291,
+    "regional_soil_index": { "ph": 6.8, "nitrogen": 185, "phosphorus": 15, "potassium": 180 }
+  },
+  {
+    "plot_id": "KA-MYS-01",
+    "label": "Mandya / Mysuru Cauvery Belt (Southern Dry Zone - Mysuru)",
+    "region": "Mysuru",
+    "lat": 12.2958,
+    "lon": 76.6394,
+    "regional_soil_index": { "ph": 6.7, "nitrogen": 215, "phosphorus": 19, "potassium": 200 }
+  },
+  {
+    "plot_id": "KA-CKM-01",
+    "label": "Chikkamagaluru Hill & Transition Plot (Hilly Zone - Chikkamagaluru)",
+    "region": "Chikkamagaluru",
+    "lat": 13.3161,
+    "lon": 75.7720,
+    "regional_soil_index": { "ph": 5.8, "nitrogen": 240, "phosphorus": 21, "potassium": 225 }
+  },
+  {
+    "plot_id": "KA-MNG-01",
+    "label": "Mangaluru Coastal Plot (Coastal Zone - Dakshina Kannada)",
+    "region": "Dakshina Kannada",
+    "lat": 12.9141,
+    "lon": 74.8560,
+    "regional_soil_index": { "ph": 5.6, "nitrogen": 220, "phosphorus": 17, "potassium": 185 }
+  },
+  {
+    "plot_id": "KA-CTA-01",
+    "label": "Chitradurga Semi-Arid Plot (Central Dry Zone - Chitradurga)",
+    "region": "Chitradurga",
+    "lat": 14.2226,
+    "lon": 76.4007,
+    "regional_soil_index": { "ph": 7.4, "nitrogen": 175, "phosphorus": 14, "potassium": 215 }
+  },
+  {
+    "plot_id": "KA-DVG-01",
+    "label": "Davanagere Black & Red Soil Plot (Central Transition - Davanagere)",
+    "region": "Davanagere",
+    "lat": 14.4644,
+    "lon": 75.9218,
+    "regional_soil_index": { "ph": 7.2, "nitrogen": 205, "phosphorus": 18, "potassium": 230 }
+  },
+  {
+    "plot_id": "KA-HUB-01",
+    "label": "Hubballi-Dharwad Transition Plot (Northern Transition - Dharwad)",
+    "region": "Dharwad",
+    "lat": 15.3647,
+    "lon": 75.1240,
+    "regional_soil_index": { "ph": 7.1, "nitrogen": 210, "phosphorus": 19, "potassium": 220 }
+  },
+  {
+    "plot_id": "KA-BGM-01",
+    "label": "Belagavi Sugarcane & Dry Belt (Northern Transition - Belagavi)",
+    "region": "Belagavi",
+    "lat": 15.8497,
+    "lon": 74.4977,
+    "regional_soil_index": { "ph": 7.3, "nitrogen": 220, "phosphorus": 20, "potassium": 235 }
+  },
+  {
+    "plot_id": "KA-BLY-01",
+    "label": "Ballari Tungabhadra / Dry Zone Plot (North-Eastern Dry - Ballari)",
+    "region": "Ballari",
+    "lat": 15.1394,
+    "lon": 76.9214,
+    "regional_soil_index": { "ph": 7.8, "nitrogen": 180, "phosphorus": 15, "potassium": 240 }
+  },
+  {
+    "plot_id": "KA-KLB-01",
+    "label": "Kalaburagi Pulse & Black Soil Belt (North-Eastern Transition - Kalaburagi)",
+    "region": "Kalaburagi",
+    "lat": 17.3297,
+    "lon": 76.8343,
+    "regional_soil_index": { "ph": 7.9, "nitrogen": 190, "phosphorus": 16, "potassium": 245 }
   }
 ]

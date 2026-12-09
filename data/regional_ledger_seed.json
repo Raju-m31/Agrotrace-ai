@@ -1,0 +1,14 @@
+[
+  { "region": "Bengaluru Rural", "crop_name": "Tomato", "planted_acres": 880, "mandi_capacity_acres": 1000, "avg_price_per_quintal": 1450 },
+  { "region": "Bengaluru Rural", "crop_name": "Finger Millet (Ragi)", "planted_acres": 420, "mandi_capacity_acres": 1200, "avg_price_per_quintal": 3850 },
+  { "region": "Bengaluru Rural", "crop_name": "French Beans", "planted_acres": 310, "mandi_capacity_acres": 750, "avg_price_per_quintal": 2900 },
+  { "region": "Bengaluru Rural", "crop_name": "Maize", "planted_acres": 510, "mandi_capacity_acres": 1100, "avg_price_per_quintal": 2250 },
+  { "region": "Bengaluru Rural", "crop_name": "Onion", "planted_acres": 690, "mandi_capacity_acres": 850, "avg_price_per_quintal": 1850 },
+  { "region": "Bengaluru Rural", "crop_name": "Green Chilli", "planted_acres": 290, "mandi_capacity_acres": 650, "avg_price_per_quintal": 3200 },
+  { "region": "Kalaburagi", "crop_name": "Pigeon Pea (Toor Dal)", "planted_acres": 940, "mandi_capacity_acres": 1500, "avg_price_per_quintal": 7400 },
+  { "region": "Kalaburagi", "crop_name": "Bengal Gram (Chickpea)", "planted_acres": 610, "mandi_capacity_acres": 1200, "avg_price_per_quintal": 5650 },
+  { "region": "Kalaburagi", "crop_name": "Sorghum (Jowar)", "planted_acres": 480, "mandi_capacity_acres": 1100, "avg_price_per_quintal": 3400 },
+  { "region": "Dharwad", "crop_name": "Cotton", "planted_acres": 720, "mandi_capacity_acres": 1100, "avg_price_per_quintal": 7100 },
+  { "region": "Chitradurga", "crop_name": "Groundnut", "planted_acres": 530, "mandi_capacity_acres": 1050, "avg_price_per_quintal": 6400 },
+  { "region": "Dakshina Kannada", "crop_name": "Paddy (Rice)", "planted_acres": 620, "mandi_capacity_acres": 1150, "avg_price_per_quintal": 2650 }
+]

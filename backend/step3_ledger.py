@@ -266,8 +266,9 @@ def rank_crops(step2: dict[str, Any], db: str | Path = DB, top_n: int = 3) -> li
             avg_yield = sum(c["yield_range"]) / 2.0
             profit = avg_yield * area * float(row["price"]) - cost
 
+            n = len([f for f in c["risk_flags"] if f != "low_risk"])
             penalty = {"high": 0.2, "moderate": 0.8, "low": 1.0}[status]
-            risk = max(0.5, 1.0 - 0.1 * len(c["risk_flags"]))
+            risk = max(0.5, 1.0 - 0.1 * n)
             score = profit * c["fit_score"] * penalty * risk if profit > 0 else profit
 
             results.append({
@@ -278,7 +279,7 @@ def rank_crops(step2: dict[str, Any], db: str | Path = DB, top_n: int = 3) -> li
                 "score": round(score),
                 "why_ranked": (
                     f"Fit {c['fit_score']:.0%}, {status} saturation ({pct:.0f}%), "
-                    f"{len(c['risk_flags'])} risk flag(s), est. profit Rs {profit:,.0f}"
+                    f"{n} risk flag(s), est. profit Rs {profit:,.0f}"
                 ),
             })
     finally:

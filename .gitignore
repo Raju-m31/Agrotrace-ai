@@ -10,3 +10,4 @@ data/*.db
 data/test.db
 .env
 .vscode/
+data/*.sqlite3

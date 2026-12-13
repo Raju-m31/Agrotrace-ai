@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backend.pipeline import analyze_plot, approve_crop, simulate_crop
+from backend.step3_ledger import connect as connect_ledger
 from frontend import storage
 from frontend.agnes_explainer import explain_crop
 
@@ -38,54 +39,70 @@ st.markdown(
     """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap');
-:root{--forest:#176443;--deep:#123d2d;--mint:#eaf3e9;--ink:#20372b;--muted:#5c6d62;--line:#dce5db}
-html,body,[class*="css"]{font-family:'DM Sans',sans-serif}
-.stApp{background:#f4f6f2;color:var(--ink)}
-[data-testid="stHeader"]{background:rgba(244,246,242,0.92);color:var(--ink)}
+:root{--forest:#176443;--deep:#123d2d;--mint:#eaf3e9;--ink:#111111;--muted:#2c3530;--line:#cbd7cc}
+html,body,[class*="css"]{font-family:'DM Sans',sans-serif;color:#111111 !important}
+.stApp{background:#f4f6f2 !important;color:#111111 !important}
+[data-testid="stHeader"]{background:rgba(244,246,242,0.95) !important;color:#111111 !important}
 .block-container{max-width:1500px;padding-top:1.5rem;padding-bottom:2rem}
-[data-testid="stSidebar"]{background:#fbfcfa;border-right:1px solid var(--line);color:var(--ink)}[data-testid="stSidebar"]>div:first-child{padding-top:1.2rem}
-[data-testid="stSidebar"] [data-testid="stRadio"]>label{display:none}[data-testid="stSidebar"] [role="radiogroup"]{gap:4px}
-[data-testid="stSidebar"] [role="radiogroup"] label{padding:9px 11px;border-radius:11px;color:#42564a;border:1px solid transparent;font-weight:600}
-[data-testid="stSidebar"] [role="radiogroup"] label p{color:inherit !important}
-[data-testid="stSidebar"] [role="radiogroup"] label:hover{background:#edf4ed;color:#175c3e}
-[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){background:#e8f2e9;color:#155b3d;border-color:#d5e7d7}
-h1,h2,h3{font-family:'Manrope',sans-serif;color:#193c2c;letter-spacing:-.025em}h1{font-weight:800}
-p,li,label,span{color:inherit}
-[data-testid="stMarkdownContainer"] p,[data-testid="stMarkdownContainer"] li{color:var(--ink)}
-[data-testid="stCaptionContainer"] p{color:#5c6d62 !important}
-[data-testid="stWidgetLabel"] label,[data-testid="stWidgetLabel"] p,.stTextInput label,.stNumberInput label,.stSelectbox label,.stMultiSelect label,.stTextArea label,.stRadio>label,.stSlider label{color:#1b3628 !important;font-weight:600 !important;opacity:1 !important}
-[data-baseweb="input"],[data-baseweb="base-input"],[data-baseweb="textarea"],[data-baseweb="select"]>div{background:#ffffff !important;border:1px solid #cbd7cc !important;border-radius:10px !important;color:#183024 !important}
-[data-baseweb="input"] input,[data-baseweb="textarea"] textarea,[data-baseweb="select"] span,[data-baseweb="select"] div{color:#183024 !important;-webkit-text-fill-color:#183024 !important}
-[data-baseweb="input"] input::placeholder,[data-baseweb="textarea"] textarea::placeholder{color:#7c8c82 !important;-webkit-text-fill-color:#7c8c82 !important;opacity:1 !important}
-.stNumberInput button{background:#eef3ee !important;color:#183024 !important;border-color:#cbd7cc !important}
-.stNumberInput button:hover{background:#dfece1 !important;color:#123d2d !important}
-[data-baseweb="popover"] ul,[role="listbox"]{background:#ffffff !important;color:#183024 !important;border:1px solid #cbd7cc !important}
-[role="option"]{color:#183024 !important}
-[role="option"]:hover,[aria-selected="true"]{background:#e8f2e9 !important;color:#155b3d !important}
-[data-baseweb="tag"]{background:#e8f2e9 !important;color:#155b3d !important}
-[data-testid="stChatInput"],[data-testid="stChatInput"] textarea{background:#ffffff !important;color:#183024 !important;-webkit-text-fill-color:#183024 !important;border-color:#cbd7cc !important}
-[data-testid="stMetric"]{background:#fff;border:1px solid var(--line);padding:16px 17px;border-radius:16px;box-shadow:0 3px 14px #1c392608}
-[data-testid="stMetricLabel"],[data-testid="stMetricLabel"] p{color:#5e6e63 !important;font-weight:600}[data-testid="stMetricValue"]{color:#173f2d !important;font-family:'Manrope',sans-serif}
-div.stButton>button,div.stFormSubmitButton>button{border-radius:11px;font-weight:700;min-height:2.65rem;background:#ffffff;border:1px solid #cbd7cc;color:#193c2c}
-div.stButton>button:hover{background:#edf4ed;border-color:#176443;color:#123d2d}
+[data-testid="stSidebar"]{background:#fbfcfa !important;border-right:1px solid var(--line);color:#111111 !important}
+[data-testid="stSidebar"]>div:first-child{padding-top:1.2rem}
+[data-testid="stSidebar"] [data-testid="stRadio"]>label{display:none}
+[data-testid="stSidebar"] [role="radiogroup"]{gap:4px}
+[data-testid="stSidebar"] [role="radiogroup"] label{padding:9px 11px;border-radius:11px;color:#111111 !important;border:1px solid transparent;font-weight:600}
+[data-testid="stSidebar"] [role="radiogroup"] label p{color:#111111 !important}
+[data-testid="stSidebar"] [role="radiogroup"] label:hover{background:#edf4ed;color:#175c3e !important}
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){background:#e8f2e9;color:#155b3d !important;border-color:#d5e7d7}
+
+h1,h2,h3,h4{font-family:'Manrope',sans-serif;color:#111111 !important;letter-spacing:-.025em}
+h1{font-weight:800}
+[data-testid="stMarkdownContainer"] p,[data-testid="stMarkdownContainer"] li,[data-testid="stMarkdownContainer"] span{color:#111111 !important}
+[data-testid="stCaptionContainer"] p{color:#2c3530 !important;font-weight:500}
+
+/* Widget labels & control bars (Selectbox, Multiselect, Inputs) */
+[data-testid="stWidgetLabel"] label,[data-testid="stWidgetLabel"] p,.stTextInput label,.stNumberInput label,.stSelectbox label,.stMultiSelect label,.stTextArea label,.stRadio>label,.stSlider label{color:#111111 !important;font-weight:700 !important;opacity:1 !important}
+[data-baseweb="input"],[data-baseweb="base-input"],[data-baseweb="textarea"],[data-baseweb="select"]>div,[data-baseweb="select"] div[class*="control"]{background:#ffffff !important;border:1.5px solid #9eb3a3 !important;border-radius:10px !important;color:#111111 !important}
+[data-baseweb="input"] input,[data-baseweb="textarea"] textarea,[data-baseweb="select"] span,[data-baseweb="select"] div,[data-baseweb="select"] input{color:#111111 !important;-webkit-text-fill-color:#111111 !important}
+[data-baseweb="select"] svg{fill:#111111 !important;color:#111111 !important}
+[data-baseweb="input"] input::placeholder,[data-baseweb="textarea"] textarea::placeholder{color:#555555 !important;-webkit-text-fill-color:#555555 !important;opacity:1 !important}
+.stNumberInput button{background:#eef3ee !important;color:#111111 !important;border-color:#cbd7cc !important}
+[data-baseweb="popover"],[data-baseweb="popover"] ul,[role="listbox"]{background:#ffffff !important;color:#111111 !important;border:1px solid #cbd7cc !important}
+[role="option"],[role="option"] div,[role="option"] span{background:#ffffff !important;color:#111111 !important}
+[role="option"]:hover,[aria-selected="true"]{background:#e8f2e9 !important;color:#111111 !important}
+[data-baseweb="tag"]{background:#e4f2e7 !important;color:#111111 !important;border:1px solid #b8d8be !important}
+[data-baseweb="tag"] span{color:#111111 !important}
+[data-testid="stChatInput"],[data-testid="stChatInput"] textarea{background:#ffffff !important;color:#111111 !important;-webkit-text-fill-color:#111111 !important;border-color:#9eb3a3 !important}
+
+/* Metrics, Buttons, Expanders & Alert Boxes */
+[data-testid="stMetric"]{background:#ffffff !important;border:1px solid var(--line);padding:16px 17px;border-radius:16px;box-shadow:0 3px 14px #1c392608}
+[data-testid="stMetricLabel"],[data-testid="stMetricLabel"] p{color:#111111 !important;font-weight:700 !important}
+[data-testid="stMetricValue"],[data-testid="stMetricValue"] *,[data-testid="stMetricDelta"],[data-testid="stMetricDelta"] *{color:#111111 !important;-webkit-text-fill-color:#111111 !important;font-family:'Manrope',sans-serif}
+div.stButton>button,div.stFormSubmitButton>button{border-radius:11px;font-weight:700;min-height:2.65rem;background:#ffffff !important;border:1.5px solid #9eb3a3 !important;color:#111111 !important}
+div.stButton>button p{color:#111111 !important}
+div.stButton>button:hover{background:#edf4ed !important;border-color:#176443 !important;color:#111111 !important}
 div.stButton>button[kind="primary"],div.stFormSubmitButton>button[kind="primary"]{background:#176443 !important;border:1px solid #176443 !important;color:#ffffff !important}
 div.stButton>button[kind="primary"] p,div.stFormSubmitButton>button[kind="primary"] p{color:#ffffff !important}
-div.stButton>button[kind="primary"]:hover{background:#104b32 !important;border-color:#104b32 !important}
-[data-testid="stPlotlyChart"]{background:#fff;border:1px solid #e7ede6;border-radius:15px;padding:6px}
-[data-testid="stExpander"]{background:#fff;border:1px solid #e6ece5;border-radius:13px}
-[data-testid="stExpander"] summary,[data-testid="stExpander"] summary p{color:#193c2c !important;font-weight:600}
-[data-testid="stForm"]{background:#ffffff;border:1px solid #e2eae1;border-radius:16px;padding:18px}
+
+[data-testid="stExpander"]{background:#ffffff !important;border:1px solid #cbd7cc !important;border-radius:13px}
+[data-testid="stExpander"] details,[data-testid="stExpander"] summary{background:#ffffff !important;color:#111111 !important}
+[data-testid="stExpander"] summary p,[data-testid="stExpander"] summary span,[data-testid="stExpander"] svg{color:#111111 !important;fill:#111111 !important;font-weight:700}
+
+[data-testid="stAlert"]{background:#eef7f0 !important;border:1px solid #b8d8be !important;color:#111111 !important}
+[data-testid="stAlert"] p,[data-testid="stAlert"] div{color:#111111 !important}
+
+[data-testid="stPlotlyChart"]{background:#ffffff !important;border:1px solid #cbd7cc;border-radius:15px;padding:8px}
+[data-testid="stForm"]{background:#ffffff !important;border:1px solid #cbd7cc;border-radius:16px;padding:18px}
+
 .hero{background:linear-gradient(115deg,#123d2d,#1b704b 62%,#3a9161);padding:27px 30px;border-radius:20px;color:white;margin-bottom:19px;box-shadow:0 10px 28px #144e311f;position:relative;overflow:hidden}
 .hero h1{color:white !important;font-size:2rem;margin:0 0 7px}.hero p{color:#dceee1 !important;margin:0;font-size:.97rem}.eyebrow{color:#b8ddc4 !important;text-transform:uppercase;letter-spacing:.13em;font-size:.7rem;font-weight:800;margin-bottom:8px}
-.panel{background:#fff;border:1px solid #e6ece5;border-radius:16px;padding:17px 18px;height:100%;box-shadow:0 3px 14px #1c392608}.panel-title{color:#234633 !important;font-family:'Manrope';font-size:1rem;font-weight:800;margin-bottom:5px}.muted{color:#5e6e63 !important;font-size:.82rem}
+.panel{background:#ffffff !important;border:1px solid #cbd7cc;border-radius:16px;padding:17px 18px;height:100%;box-shadow:0 3px 14px #1c392608}.panel-title{color:#111111 !important;font-family:'Manrope';font-size:1rem;font-weight:800;margin-bottom:5px}.muted{color:#2c3530 !important;font-size:.82rem}
 .brand-mark{background:linear-gradient(145deg,#21885a,#105137);width:43px;height:43px;display:flex;align-items:center;justify-content:center;border-radius:13px;color:white !important;font-size:1.4rem}
-.profile-chip{background:#edf5ee;border:1px solid #dfebdf;border-radius:12px;padding:10px 12px;color:#315b42 !important}
+.profile-chip{background:#edf5ee;border:1px solid #dfebdf;border-radius:12px;padding:10px 12px;color:#111111 !important}
 .auth-hero{background:linear-gradient(145deg,#103d2b,#248458);border-radius:19px;padding:32px;color:white;min-height:430px;display:flex;flex-direction:column;justify-content:space-between}
 .auth-hero h1{color:white !important;font-size:2.35rem;line-height:1.1}.auth-hero p{color:#dceee3 !important}
-.small-label{font-size:.7rem;letter-spacing:.12em;font-weight:800;color:#6d8075 !important;text-transform:uppercase}
+.small-label{font-size:.7rem;letter-spacing:.12em;font-weight:800;color:#111111 !important;text-transform:uppercase}
 .status-live{display:inline-block;background:#e4f4ea;color:#145c3c !important;border:1px solid #bfe3cc;border-radius:20px;padding:4px 9px;font-size:.72rem;font-weight:700}
-.status-sample{display:inline-block;background:#fff4dc;color:#79551b !important;border:1px solid #f1dfb8;border-radius:20px;padding:4px 9px;font-size:.72rem;font-weight:700}
-.crop-tile{background:#fff;border:1px solid var(--line);border-radius:15px;padding:16px;height:100%;overflow:hidden;overflow-wrap:anywhere}
+.status-sample{display:inline-block;background:#fff4dc;color:#5c3d0c !important;border:1px solid #f1dfb8;border-radius:20px;padding:4px 9px;font-size:.72rem;font-weight:700}
+.crop-tile{background:#ffffff !important;border:1px solid var(--line);border-radius:15px;padding:16px;height:100%;overflow:hidden;overflow-wrap:anywhere;color:#111111 !important}
 footer{visibility:hidden}
 @media(max-width:800px){.block-container{padding-left:1rem;padding-right:1rem}.hero{padding:22px}.hero h1{font-size:1.55rem}.auth-hero{min-height:260px}.auth-hero h1{font-size:1.8rem}}
 </style>
@@ -110,7 +127,7 @@ def auth_view():
         st.markdown(
             "<div style='height:18px'></div><div class='small-label'>WELCOME TO AGROTRACE</div>"
             "<h2 style='margin:.4rem 0'>Your farm workspace awaits.</h2>"
-            "<p style='color:#5c6d62'>Sign in or create a local demo account.</p>",
+            "<p style='color:#2c3530'>Sign in or create a local demo account.</p>",
             unsafe_allow_html=True,
         )
         tab1, tab2 = st.tabs(["Sign in", "Create account"])
@@ -201,6 +218,35 @@ def run_live_analysis(plot_input_json: str) -> dict:
     return analyze_plot(plot_input)
 
 
+def _fetch_ledger_population(region: str, crop_names: list[str]) -> dict[str, tuple[float, float]]:
+    """Return {crop_lower: (planted_acres, capacity_acres)} for the given region."""
+    pop_map: dict[str, tuple[float, float]] = {}
+    if not crop_names:
+        return pop_map
+    con = None
+    try:
+        con = connect_ledger()
+        for name in crop_names:
+            key = name.strip().lower()
+            row = con.execute(
+                "SELECT planted, capacity FROM ledger WHERE LOWER(region)=LOWER(?) AND LOWER(crop)=?",
+                (region, key),
+            ).fetchone()
+            if row is None:
+                row = con.execute(
+                    "SELECT planted, capacity FROM ledger WHERE LOWER(crop)=? LIMIT 1",
+                    (key,),
+                ).fetchone()
+            if row is not None:
+                pop_map[key] = (float(row["planted"]), float(row["capacity"]))
+    except Exception:
+        pass
+    finally:
+        if con is not None:
+            con.close()
+    return pop_map
+
+
 def build_live_state(active_farm: dict, plan_vals: dict) -> tuple[dict, list[dict], list[dict], bool, str]:
     """Run live Step 1-2 + Step 3 pipeline, falling back to sample data if needed."""
     plot_input = {
@@ -225,37 +271,86 @@ def build_live_state(active_farm: dict, plan_vals: dict) -> tuple[dict, list[dic
 
     try:
         analysis = run_live_analysis(json.dumps(plot_input, sort_keys=True))
-        ranked = analysis.get("ranked_crops") or []
-        raw_candidates = analysis.get("candidate_crops") or analysis.get("crops") or []
-        if not raw_candidates and ranked:
-            raw_candidates = [
-                {
-                    "crop_name": r["crop_name"],
-                    "fit_score": r.get("fit_score", 0.0),
-                    "estimated_cost_inr": r.get("estimated_cost_inr", 0.0),
-                    "risk_flags": [],
-                }
-                for r in ranked
-            ]
-        ranked_by_name = {r["crop_name"].strip().lower(): r for r in ranked}
+        step1_2 = analysis.get("step1_2") or {}
+        if "constraints" not in analysis and step1_2.get("constraints"):
+            analysis = {**analysis, "constraints": step1_2["constraints"]}
 
+        ranked = analysis.get("ranked_crops") or []
+        raw_candidates = (
+            analysis.get("candidate_crops")
+            or step1_2.get("candidate_crops")
+            or analysis.get("crops")
+            or []
+        )
+        if not raw_candidates and ranked:
+            raw_candidates = [dict(r) for r in ranked]
+
+        all_names = [c["crop_name"] for c in raw_candidates if c.get("crop_name")] + [
+            r["crop_name"] for r in ranked if r.get("crop_name")
+        ]
+        pop_map = _fetch_ledger_population(analysis.get("region") or active_farm["region"], all_names)
+        ranked_by_name = {r["crop_name"].strip().lower(): r for r in ranked}
+        seen_names = set()
         merged: list[dict] = []
+
         for c in raw_candidates:
             cname = c["crop_name"]
-            r_info = ranked_by_name.get(cname.strip().lower(), {})
-            real_flags = [f for f in (c.get("risk_flags") or []) if f != "low_risk"]
+            key = cname.strip().lower()
+            seen_names.add(key)
+            r_info = ranked_by_name.get(key, {})
+
+            fit_val = c.get("fit_score")
+            if fit_val is None:
+                fit_val = r_info.get("fit_score", 0.0)
+
+            cost_val = c.get("estimated_cost_inr")
+            if cost_val is None:
+                cost_val = r_info.get("estimated_cost_inr", 0.0)
+
+            yield_q = c.get("yield_range_quintals") or r_info.get("yield_range_quintals")
+            yield_r = c.get("yield_range") or r_info.get("yield_range")
+            real_flags = [
+                f
+                for f in ((c.get("risk_flags") or r_info.get("risk_flags")) or [])
+                if f != "low_risk"
+            ]
+
+            planted_ac, cap_ac = pop_map.get(key, (None, None))
             merged.append(
                 {
                     **c,
+                    **{k: v for k, v in r_info.items() if v is not None},
+                    "fit_score": float(fit_val or 0.0),
+                    "estimated_cost_inr": float(cost_val or 0.0),
+                    "yield_range_quintals": yield_q,
+                    "yield_range": yield_r,
                     "risk_flags": real_flags,
                     "rank": r_info.get("rank"),
                     "score": r_info.get("score"),
                     "expected_return_or_profit": r_info.get("expected_return_or_profit"),
                     "saturation_status": r_info.get("saturation_status", "low"),
                     "saturation_pct": r_info.get("saturation_pct"),
+                    "current_acres": planted_ac,
+                    "max_acres": cap_ac,
                     "why_ranked": r_info.get("why_ranked", ""),
                 }
             )
+
+        for r in ranked:
+            key = r["crop_name"].strip().lower()
+            if key not in seen_names:
+                planted_ac, cap_ac = pop_map.get(key, (None, None))
+                merged.append(
+                    {
+                        **r,
+                        "fit_score": float(r.get("fit_score") or 0.0),
+                        "estimated_cost_inr": float(r.get("estimated_cost_inr") or 0.0),
+                        "risk_flags": [f for f in (r.get("risk_flags") or []) if f != "low_risk"],
+                        "current_acres": planted_ac,
+                        "max_acres": cap_ac,
+                    }
+                )
+
         return analysis, merged, ranked, True, ""
     except Exception as exc:
         fallback = dict(SAMPLE)
@@ -313,8 +408,8 @@ with st.sidebar:
     st.markdown(
         "<div style='display:flex;align-items:center;gap:12px;margin-bottom:18px'>"
         "<div class='brand-mark'>🌱</div>"
-        "<div><div style='font-weight:800;color:#183e2d;font-size:1.08rem'>AgroTrace AI</div>"
-        "<div style='font-size:.68rem;color:#6d8075'>FARM INTELLIGENCE</div></div></div>",
+        "<div><div style='font-weight:800;color:#111111;font-size:1.08rem'>AgroTrace AI</div>"
+        "<div style='font-size:.68rem;color:#2c3530'>FARM INTELLIGENCE</div></div></div>",
         unsafe_allow_html=True,
     )
     st.markdown(
@@ -362,32 +457,68 @@ def header(kicker: str, title: str, subtitle: str):
 def section(title: str, sub: str = ""):
     st.markdown(
         f"<div style='margin:22px 0 10px'><h3 style='margin:0'>{title}</h3>"
-        f"<div style='color:#5c6d62;font-size:.82rem'>{sub}</div></div>",
+        f"<div style='color:#2c3530;font-size:.82rem'>{sub}</div></div>",
         unsafe_allow_html=True,
     )
 
 
 def fig_style(fig, height: int = 320):
     fig.update_layout(
+        template="plotly_white",
         height=height,
-        margin=dict(l=12, r=12, t=35, b=12),
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(family="DM Sans", color="#45574c"),
-        legend=dict(orientation="h", y=1.12, x=0),
+        margin=dict(l=16, r=16, t=44, b=16),
+        paper_bgcolor="#ffffff",
+        plot_bgcolor="#ffffff",
+        font=dict(family="DM Sans", color="#111111", size=13),
+        title=dict(font=dict(color="#111111", size=16)),
+        legend=dict(orientation="h", y=1.12, x=0, font=dict(color="#111111")),
     )
-    fig.update_xaxes(showgrid=False, zeroline=False)
-    fig.update_yaxes(showgrid=True, gridcolor="#edf1ec", zeroline=False)
+    fig.update_xaxes(
+        showgrid=False,
+        zeroline=False,
+        tickfont=dict(color="#111111"),
+        title_font=dict(color="#111111"),
+    )
+    fig.update_yaxes(
+        showgrid=True,
+        gridcolor="#e3e8e2",
+        zeroline=False,
+        tickfont=dict(color="#111111"),
+        title_font=dict(color="#111111"),
+    )
+    fig.update_traces(textfont_color="#111111")
     return fig
 
 
+CROP_DF_COLS = [
+    "Crop",
+    "Rank",
+    "Fit score (%)",
+    "Estimated cost (₹)",
+    "Est. profit (₹)",
+    "Saturation (%)",
+    "Crop population",
+    "Expected yield (quintals)",
+    "Risk flags",
+]
+
+
 def crop_df() -> pd.DataFrame:
+    if not crops:
+        return pd.DataFrame(columns=CROP_DF_COLS)
     rows = []
     for c in crops:
         yr = c.get("yield_range_quintals") or {}
         expected_q = yr.get("expected")
         if expected_q is None and isinstance(c.get("yield_range"), (list, tuple)) and len(c["yield_range"]) >= 2:
             expected_q = round((sum(c["yield_range"]) / 2.0) * float(plan["area"]), 1)
+        planted = c.get("current_acres")
+        cap = c.get("max_acres")
+        pop_cell = (
+            f"{float(planted):,.0f} / {float(cap):,.0f} ac"
+            if planted is not None and cap is not None
+            else (f"{float(planted):,.0f} ac" if planted is not None else "—")
+        )
         rows.append(
             {
                 "Crop": c["crop_name"],
@@ -396,11 +527,12 @@ def crop_df() -> pd.DataFrame:
                 "Estimated cost (₹)": int(c.get("estimated_cost_inr", 0)),
                 "Est. profit (₹)": int(c["expected_return_or_profit"]) if c.get("expected_return_or_profit") is not None else 0,
                 "Saturation (%)": c.get("saturation_pct") if c.get("saturation_pct") is not None else 0.0,
+                "Crop population": pop_cell,
                 "Expected yield (quintals)": expected_q,
                 "Risk flags": ", ".join(c.get("risk_flags", [])) or "None",
             }
         )
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=CROP_DF_COLS)
 
 
 def get_crop_explanation(crop: dict) -> dict:
@@ -481,26 +613,32 @@ if page == "Overview":
     with right:
         st.markdown("**Ranked crop shortlist**")
         display_list = ranked_crops if ranked_crops else sorted(crops, key=lambda x: float(x.get("fit_score", 0)), reverse=True)[:3]
-        for item in display_list:
-            profit_val = item.get("expected_return_or_profit")
-            headline = f"₹{profit_val:,.0f}" if profit_val is not None else f"{float(item.get('fit_score', 0)) * 100:.0f}%"
-            sub_txt = item.get("why_ranked") or f"Relative fit {float(item.get('fit_score', 0)) * 100:.0f}%"
-            st.markdown(
-                f"<div class='crop-tile' style='margin-bottom:9px'>"
-                f"<b>#{item.get('rank', '—')} {item['crop_name']}</b>"
-                f"<div style='font-size:1.35rem;color:#176443;font-weight:800'>{headline}</div>"
-                f"<span class='muted'>{sub_txt}</span></div>",
-                unsafe_allow_html=True,
-            )
+        if display_list:
+            for item in display_list:
+                profit_val = item.get("expected_return_or_profit")
+                headline = f"₹{profit_val:,.0f}" if profit_val is not None else f"{float(item.get('fit_score', 0)) * 100:.0f}%"
+                sub_txt = item.get("why_ranked") or f"Relative fit {float(item.get('fit_score', 0)) * 100:.0f}%"
+                st.markdown(
+                    f"<div class='crop-tile' style='margin-bottom:9px'>"
+                    f"<b>#{item.get('rank', '—')} {item['crop_name']}</b>"
+                    f"<div style='font-size:1.35rem;color:#176443;font-weight:800'>{headline}</div>"
+                    f"<span class='muted'>{sub_txt}</span></div>",
+                    unsafe_allow_html=True,
+                )
+        else:
+            st.info("No crops fit the current budget and area. Increase budget or reduce acreage in Crop Planning.")
 
     section("Planning snapshot")
-    c1, c2 = st.columns(2)
     df = crop_df()
-    with c1:
-        st.plotly_chart(fig_style(px.bar(df, x="Crop", y="Fit score (%)", color="Crop", text_auto=".0f"), 300), use_container_width=True)
-    with c2:
-        y_col = "Est. profit (₹)" if ranked_crops else "Estimated cost (₹)"
-        st.plotly_chart(fig_style(px.bar(df, x="Crop", y=y_col, color="Crop", text_auto=True), 300), use_container_width=True)
+    if not df.empty:
+        c1, c2 = st.columns(2)
+        with c1:
+            st.plotly_chart(fig_style(px.bar(df, x="Crop", y="Fit score (%)", color="Crop", text_auto=".0f"), 300), use_container_width=True)
+        with c2:
+            y_col = "Est. profit (₹)" if ranked_crops else "Estimated cost (₹)"
+            st.plotly_chart(fig_style(px.bar(df, x="Crop", y=y_col, color="Crop", text_auto=True), 300), use_container_width=True)
+    else:
+        st.info("No candidate crops to chart for the current budget and acreage.")
 
 
 # ---------- My Farms ----------
@@ -543,9 +681,9 @@ elif page == "My Farms":
         lon = col2.number_input("Longitude", value=float(preset.get("lon") or 0), format="%.6f")
         col1, col2, col3, col4 = st.columns(4)
         ph = col1.number_input("Soil pH", min_value=0.0, max_value=14.0, value=float(psoil.get("ph") or 0), step=0.1)
-        nitrogen = col2.number_input("Nitrogen", min_value=0.0, value=float(psoil.get("nitrogen") or 0), step=1.0)
-        phosphorus = col3.number_input("Phosphorus", min_value=0.0, value=float(psoil.get("phosphorus") or 0), step=1.0)
-        potassium = col4.number_input("Potassium", min_value=0.0, value=float(psoil.get("potassium") or 0), step=1.0)
+        nitrogen = col2.number_input("Nitrogen", min_value=0.0, max_value=10000.0, value=float(psoil.get("nitrogen") or 0), step=1.0)
+        phosphorus = col3.number_input("Phosphorus", min_value=0.0, max_value=10000.0, value=float(psoil.get("phosphorus") or 0), step=1.0)
+        potassium = col4.number_input("Potassium", min_value=0.0, max_value=10000.0, value=float(psoil.get("potassium") or 0), step=1.0)
         notes = st.text_area("Field notes", placeholder="Optional observations; avoid entering sensitive personal information.")
         save = st.form_submit_button("Save plot", type="primary", use_container_width=True)
     if save:
@@ -598,6 +736,7 @@ elif page == "Crop Planning":
             storage.set_active_farm(uid, chosen["id"])
             st.session_state.plan_values = {"area": area, "budget": budget, "water": water, "season": season, "notes": notes}
             storage.save_plan(uid, chosen["id"], area, budget, water, season, notes)
+            run_live_analysis.clear()
             st.success("Planning inputs saved and pipeline recalculated.")
             st.rerun()
 
@@ -636,12 +775,30 @@ elif page == "Recommendations":
         visible = sorted(visible, key=lambda x: x.get("estimated_cost_inr", float("inf")))
 
     if not visible:
-        st.info("No candidate crops match those filters.")
+        st.warning(
+            f"No candidate crops match right now (Current plan: {plan['area']:g} acres, budget ₹{plan['budget']:,.0f}, "
+            f"water {plan['water']}, season {plan['season']}). Increase budget or lower acreage in Crop Planning."
+        )
 
     for start in range(0, len(visible), 2):
         cols = st.columns(2)
         for col, crop in zip(cols, visible[start : start + 2]):
             y = crop.get("yield_range_quintals") or {}
+            y_low = y.get("low")
+            y_high = y.get("high")
+            if (y_low is None or y_high is None) and isinstance(crop.get("yield_range"), (list, tuple)) and len(crop["yield_range"]) >= 2:
+                y_low = round(float(crop["yield_range"][0]) * float(plan["area"]), 1)
+                y_high = round(float(crop["yield_range"][1]) * float(plan["area"]), 1)
+            yield_disp = f"{y_low}–{y_high} q" if (y_low is not None and y_high is not None) else "—"
+
+            planted = crop.get("current_acres")
+            cap = crop.get("max_acres")
+            pop_disp = (
+                f"{float(planted):,.0f} / {float(cap):,.0f} ac"
+                if planted is not None and cap is not None
+                else (f"{float(planted):,.0f} ac" if planted is not None else "—")
+            )
+
             with col:
                 with st.container(border=True):
                     rank_badge = f"Rank #{crop['rank']} · " if crop.get("rank") else ""
@@ -655,7 +812,8 @@ elif page == "Recommendations":
 
                     st.caption(
                         f"Est. cost: ₹{float(crop.get('estimated_cost_inr', 0)):,.0f} · "
-                        f"Yield: {y.get('low', '—')}–{y.get('high', '—')} q · "
+                        f"Yield: {yield_disp} · "
+                        f"Planted: {pop_disp} · "
                         f"Risk flags: {', '.join(crop.get('risk_flags', [])) or 'None'}"
                     )
                     if crop.get("why_ranked"):
@@ -685,20 +843,41 @@ elif page == "Crop Comparison":
     header("COMPARE OPTIONS", "Crop comparison studio", "Compare live fit scores, expected profit, saturation and oversupply stress scenarios.")
     df = crop_df()
     if not df.empty:
-        selected_crops = st.multiselect("Crops to compare", df["Crop"].tolist(), default=df["Crop"].tolist())
-        comp = df[df["Crop"].isin(selected_crops)]
+        all_names = df["Crop"].tolist()
+        selected_crops = st.multiselect("Crops to compare", all_names, default=all_names)
         metric = st.selectbox("Chart metric", ["Est. profit (₹)", "Fit score (%)", "Estimated cost (₹)", "Saturation (%)", "Expected yield (quintals)"])
-        st.plotly_chart(fig_style(px.bar(comp, x="Crop", y=metric, color="Crop", text_auto=True), 380), use_container_width=True)
-        if len(comp):
+        if selected_crops:
+            comp = df[df["Crop"].isin(selected_crops)]
+            st.plotly_chart(fig_style(px.bar(comp, x="Crop", y=metric, color="Crop", text_auto=True), 380), use_container_width=True)
             st.dataframe(comp, hide_index=True, use_container_width=True)
+        else:
+            st.info("Select at least one crop above to view comparison charts and metrics.")
     else:
-        st.info("No crop data is available for comparison.")
+        st.warning("No candidate crops available for comparison under the current budget and acreage. Adjust them in Crop Planning.")
 
 
 # ---------- Regional Insights ----------
 elif page == "Regional Insights":
     header("REGIONAL INTELLIGENCE", "Regional supply & oversupply simulator", "Explore regional mandi saturation and test what happens if neighboring farms plant the same crop.")
     st.metric("Selected region", region)
+
+    ledger_rows = []
+    for c in crops:
+        planted = c.get("current_acres")
+        cap = c.get("max_acres")
+        ledger_rows.append(
+            {
+                "Crop": c["crop_name"],
+                "Planted acres": f"{float(planted):,.0f}" if planted is not None else "—",
+                "Capacity (acres)": f"{float(cap):,.0f}" if cap is not None else "—",
+                "Saturation (%)": round(float(c["saturation_pct"]), 1) if c.get("saturation_pct") is not None else 0.0,
+                "Status": str(c.get("saturation_status", "low")).title(),
+            }
+        )
+    if ledger_rows:
+        st.subheader("Regional crop population (planted acreage vs. capacity)")
+        st.dataframe(pd.DataFrame(ledger_rows), hide_index=True, use_container_width=True)
+
     if ranked_crops:
         sim_crop_name = st.selectbox("Select ranked crop to simulate regional oversupply", [c["crop_name"] for c in ranked_crops])
         sim = simulate_crop(analysis, sim_crop_name)
@@ -729,6 +908,8 @@ elif page == "Agnes AI":
                 + f"\n\n_{e['disclaimer']}_"
             )
         if any(k in q for k in ["budget", "cost", "afford"]):
+            if not crops:
+                return f"Your budget is **₹{plan['budget']:,.0f}** across **{plan['area']:g} acres**, which is currently too tight for candidate crop costs."
             return f"Your budget is **₹{plan['budget']:,.0f}**. Candidate costs: " + "; ".join(
                 f"{c['crop_name']}: ₹{float(c.get('estimated_cost_inr', 0)):,.0f}" for c in crops
             )
@@ -750,7 +931,6 @@ elif page == "Agnes AI":
             )
         return "No crops fit within your current budget. Try increasing your budget in **Crop Planning**."
 
-    # If navigated here via "Ask Agnes about this crop" and the last message is unanswered, answer it
     if (
         st.session_state.agnes_messages
         and st.session_state.agnes_messages[-1].get("role") == "user"
@@ -794,7 +974,8 @@ elif page == "Agnes AI":
 elif page == "Decision History":
     header("FARMER CONTROL", "Your decisions, your records", "Approve a crop to update the regional ledger or log a local decision note.")
     with st.form("decision_form"):
-        crop_name = st.selectbox("Crop under consideration", [c["crop_name"] for c in crops])
+        crop_options = [c["crop_name"] for c in crops] or ["French Beans", "Tomato", "Onion"]
+        crop_name = st.selectbox("Crop under consideration", crop_options)
         decision = st.radio("Your decision", ["Approved", "Rejected", "Needs review"], horizontal=True)
         note = st.text_area("Decision note (optional)", placeholder="Why are you making this decision? Add field observations.")
         save = st.form_submit_button("Save decision & update ledger", type="primary", use_container_width=True)

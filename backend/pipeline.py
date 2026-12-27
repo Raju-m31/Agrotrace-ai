@@ -46,13 +46,46 @@ def _persist_step1_telemetry(place_query: str, step1: Dict[str, Any]) -> None:
         return
 
 
+def _load_mandi_cache_fallback(state: str) -> Dict[str, Dict[str, Any]]:
+    """Load cached mandi rows from mandi_price_cache when live APMC is empty."""
+    try:
+        from backend.supabase_store import get_supabase_client
+
+        sb = get_supabase_client()
+        if sb is None:
+            return {}
+
+        resp = (
+            sb.table("mandi_price_cache")
+            .select("commodity,market,arrival_date,modal_price_inr,source_status")
+            .eq("state", state)
+            .execute()
+        )
+        rows = resp.data or []
+        cached: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            commodity = str(row.get("commodity") or "").strip()
+            price = row.get("modal_price_inr")
+            if not commodity or price is None:
+                continue
+            cached[commodity] = {
+                "modal_price_inr": float(price),
+                "market": row.get("market") or f"{state} Cache",
+                "arrival_date": row.get("arrival_date"),
+                "status": "cached_fallback",
+            }
+        return cached
+    except Exception:
+        return {}
+
+
 def analyze_plot(
     plot_input: Dict[str, Any],
     db: str | Path = DB,
     top_n: int = 5,
     use_live_supabase: bool = True,
 ) -> Dict[str, Any]:
-    """Run live Step 1-2 discovery/scoring, persist telemetry, and attach Step 3 rankings."""
+    """Run live Step 1-2 discovery/scoring, cache fallback/telemetry, and Step 3 rankings."""
     place_query = str(
         plot_input.get("place_name")
         or plot_input.get("region")
@@ -60,11 +93,23 @@ def analyze_plot(
     )
 
     step1 = run_step1_2(plot_input)
-    if use_live_supabase:
+    mandi_prices = dict(step1.get("mandi_prices") or {})
+    used_cache_fallback = False
+
+    if not mandi_prices and use_live_supabase:
+        loc = step1.get("location") or {}
+        state = str(loc.get("state") or step1.get("state") or "Karnataka")
+        cached = _load_mandi_cache_fallback(state)
+        if cached:
+            mandi_prices = cached
+            step1 = {**step1, "mandi_prices": mandi_prices}
+            used_cache_fallback = True
+
+    if use_live_supabase and not used_cache_fallback:
         _persist_step1_telemetry(place_query, step1)
 
     ranked_crops = list(step1.get("ranked_crops") or [])
-    if not ranked_crops:
+    if not ranked_crops or used_cache_fallback:
         area_acres = float(plot_input.get("area_acres") or 1.0)
         ranked_crops = score_crops_step2(
             step1_payload={
@@ -78,13 +123,14 @@ def analyze_plot(
                 "coordinates": step1.get("coordinates") or {},
                 "soil": step1.get("soil_profile") or {},
                 "weather": step1.get("weather_climate") or {},
-                "mandi_prices": step1.get("mandi_prices") or {},
+                "mandi_prices": mandi_prices,
             },
             area_acres=area_acres,
         )
 
     step2_payload = {
         **step1,
+        "mandi_prices": mandi_prices,
         "ranked_crops": ranked_crops,
         "crops": ranked_crops,
     }
@@ -122,7 +168,6 @@ def analyze_plot(
         ),
     }
 
-    mandi_prices = step1.get("mandi_prices") or {}
     top_slice = enriched_crops[:top_n] if top_n else enriched_crops
 
     return {
@@ -134,6 +179,7 @@ def analyze_plot(
         "soil_profile": step1.get("soil_profile") or {},
         "weather_climate": step1.get("weather_climate") or {},
         "mandi_prices": mandi_prices,
+        "used_cache_fallback": used_cache_fallback,
         "step1_discovered_count": len(mandi_prices),
         "total_crops_evaluated": len(ranked_crops),
         "counts": counts,

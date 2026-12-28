@@ -11,3 +11,8 @@ data/test.db
 .env
 .vscode/
 data/*.sqlite3
+data/*.csv
+data/*.parquet
+models/
+*.db
+*.sqlite3

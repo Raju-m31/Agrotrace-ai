@@ -1,47 +1,111 @@
-"""Agnes AI: transparent, rule-based crop trade-off explanations.
-
-This safe baseline uses only values present in the recommendation payload.
-It does not claim to be an LLM or invent live market/weather information.
-"""
+"""Agnes AI: transparent crop trade-off explanations with optional simulation context."""
 from __future__ import annotations
 
+from typing import Any
 
-def explain_crop(crop: dict, context: dict) -> dict:
-    name = crop.get("crop_name", "Selected crop")
-    score = crop.get("fit_score")
+
+def explain_crop(
+    crop_or_analysis: dict[str, Any],
+    context_or_crop: dict[str, Any],
+    simulation: dict[str, Any] | None = None,
+    use_llm: bool = False,
+) -> dict[str, Any]:
+    """
+    Supports both:
+      - explain_crop(crop, context)
+      - explain_crop(analysis, crop, sim, use_llm=...)
+    """
+    if "crop_name" in context_or_crop or "ranked_crops" in crop_or_analysis:
+        analysis = crop_or_analysis
+        crop = context_or_crop
+        context: dict[str, Any] = {
+            "constraints": analysis.get("constraints") or {},
+            "weather": analysis.get("weather_climate") or {},
+            "simulation": simulation,
+        }
+    else:
+        crop = crop_or_analysis
+        context = context_or_crop
+        if simulation is not None:
+            context = {**context, "simulation": simulation}
+
+    name = str(crop.get("crop_name") or "Selected crop")
+    score = crop.get("ml_fit_score") if crop.get("ml_fit_score") is not None else crop.get("fit_score")
     cost = crop.get("estimated_cost_inr")
-    budget = (context.get("constraints") or {}).get("budget_inr")
-    water = (context.get("constraints") or {}).get("water_availability", "unspecified")
+    profit = crop.get("expected_return_or_profit")
+    sat_pct = crop.get("saturation_pct")
+    live_price = crop.get("live_price_per_quintal_inr")
+    constraints = context.get("constraints") or {}
+    budget = constraints.get("budget_inr")
+    water = str(constraints.get("water_availability") or "unspecified").lower()
     risks = crop.get("risk_reasons") or []
-    flags = crop.get("risk_flags") or []
+    flags = [f for f in (crop.get("risk_flags") or []) if f != "low_risk"]
+    model_name = str(crop.get("fit_model") or "xgboost").upper()
+    sim = context.get("simulation") or simulation
 
-    positives = []
-    cautions = []
+    positives: list[str] = []
+    cautions: list[str] = []
+
     if score is not None:
-        positives.append(f"The supplied suitability score is {float(score) * 100:.0f}%. Treat this as a model estimate, not a guaranteed outcome.")
-    if cost is not None and budget is not None:
-        if float(cost) <= float(budget):
-            positives.append(f"The estimated cost (₹{float(cost):,.0f}) is within the entered budget (₹{float(budget):,.0f}).")
+        positives.append(
+            f"{model_name} suitability score is {float(score) * 100:.0f}% (model estimate, not a guaranteed yield)."
+        )
+
+    if profit is not None:
+        if float(profit) > 0:
+            positives.append(f"Projected net profit is ₹{float(profit):,.0f} at current mandi rates.")
         else:
-            cautions.append(f"The estimated cost (₹{float(cost):,.0f}) is above the entered budget (₹{float(budget):,.0f}).")
+            cautions.append(f"Projected net return is negative (₹{float(profit):,.0f}) under current costs and price.")
+
+    if live_price is not None:
+        positives.append(f"Observed mandi modal price is ₹{float(live_price):,.0f}/quintal.")
+
+    if cost is not None and budget is not None and float(budget) > 0:
+        if float(cost) <= float(budget):
+            positives.append(
+                f"Estimated input cost (₹{float(cost):,.0f}) fits within your budget (₹{float(budget):,.0f})."
+            )
+        else:
+            cautions.append(
+                f"Estimated input cost (₹{float(cost):,.0f}) exceeds your budget (₹{float(budget):,.0f})."
+            )
+
+    if sat_pct is not None:
+        sat_val = float(sat_pct)
+        if sat_val >= 80.0:
+            cautions.append(
+                f"High regional saturation ({sat_val:.1f}% of capacity planted) — oversupply could depress local mandi prices."
+            )
+        elif sat_val >= 50.0:
+            cautions.append(
+                f"Moderate regional saturation ({sat_val:.1f}% of capacity planted); watch neighboring acreage."
+            )
+        else:
+            positives.append(f"Low regional saturation ({sat_val:.1f}%), leaving healthy local market headroom.")
+
+    if sim and sim.get("break_even_price") is not None:
+        positives.append(f"Estimated break-even mandi price is ₹{sim['break_even_price']}/quintal.")
+
     if water == "low":
-        cautions.append("Water availability is marked low. Confirm the crop's irrigation requirement before approval.")
+        cautions.append("Water availability is marked low. Confirm irrigation access before approving.")
+
     if risks:
         cautions.extend(str(item) for item in risks)
-    elif flags and "low_risk" not in flags:
-        cautions.append("The model supplied risk flags: " + ", ".join(map(str, flags)) + ".")
+    elif flags:
+        cautions.append("Risk flags: " + ", ".join(map(str, flags)) + ".")
+
     if not positives:
-        positives.append("Review the supplied soil, climate and crop-fit details before making a decision.")
+        positives.append("Review soil, climate, and crop-fit details before making a decision.")
     if not cautions:
-        cautions.append("No additional risk explanation was supplied in this sample record; this does not mean the crop is risk-free.")
+        cautions.append("No extra risk flags in this record; verify local agronomy and mandi conditions before sowing.")
 
     return {
         "title": f"Why consider {name}?",
         "positives": positives,
         "cautions": cautions,
-        "disclaimer": "Agnes is a decision-support explainer. Verify local agronomy advice, input prices, water access and market conditions before sowing.",
+        "disclaimer": "Agnes is a decision-support explainer. Verify local agronomy advice, input prices, water access, and market conditions before sowing.",
     }
 
 
-def explain_recommendations(crops: list[dict], context: dict) -> list[dict]:
+def explain_recommendations(crops: list[dict[str, Any]], context: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"crop_name": c.get("crop_name", "Crop"), **explain_crop(c, context)} for c in crops]

@@ -18,6 +18,25 @@ def _canonical_key(name: str | None) -> str:
     return key or re.sub(r"\s+", " ", (name or "").strip().lower())
 
 
+def _region_variants(region: str | None, region_code: str | None = None) -> list[str]:
+    """Return normalized candidate region keys so district name and region_code stay synced."""
+    raw = [r.strip() for r in (region_code, region) if r and str(r).strip()]
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        low = item.lower()
+        if low not in seen:
+            seen.add(low)
+            out.append(item)
+        # If region_code is like 'IN-KARN-Hassan', also extract trailing district 'Hassan'
+        if "-" in item:
+            tail = item.rsplit("-", 1)[-1].strip()
+            if tail and tail.lower() not in seen:
+                seen.add(tail.lower())
+                out.append(tail)
+    return out or ["default"]
+
+
 def connect(db: str | Path = DB) -> sqlite3.Connection:
     db_path = Path(db)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -120,9 +139,25 @@ def resolve_ledger_crop_name(
     return crop_name.strip()
 
 
+def _lookup_ledger_row(
+    con: sqlite3.Connection,
+    region_candidates: list[str],
+    crop_key: str,
+) -> sqlite3.Row | None:
+    for reg in region_candidates:
+        row = con.execute(
+            "SELECT * FROM ledger WHERE LOWER(TRIM(region))=LOWER(TRIM(?)) AND crop=?",
+            (reg, crop_key),
+        ).fetchone()
+        if row is not None:
+            return row
+    return None
+
+
 def _hydrate_ledger_from_live(
     con: sqlite3.Connection,
-    region: str,
+    primary_region: str,
+    region_candidates: list[str],
     crop_item: dict[str, Any],
     live_snapshot: dict[str, Any] | None,
 ) -> sqlite3.Row | None:
@@ -130,10 +165,7 @@ def _hydrate_ledger_from_live(
     if not crop_key:
         return None
 
-    existing = con.execute(
-        "SELECT * FROM ledger WHERE region=? AND crop=?",
-        (region, crop_key),
-    ).fetchone()
+    existing = _lookup_ledger_row(con, region_candidates, crop_key)
 
     live_price = crop_item.get("live_price_per_quintal_inr")
     cost_per_acre = crop_item.get("cost_per_acre")
@@ -159,7 +191,7 @@ def _hydrate_ledger_from_live(
             con.execute(
                 "INSERT OR REPLACE INTO ledger(region, crop, planted, capacity, price, cost) VALUES(?,?,?,?,?,?)",
                 (
-                    region,
+                    primary_region,
                     crop_key,
                     planted if planted is not None else 0.0,
                     capacity if (capacity is not None and capacity > 0) else 1000.0,
@@ -167,28 +199,31 @@ def _hydrate_ledger_from_live(
                     float(cost_per_acre) if cost_per_acre is not None else None,
                 ),
             )
-    else:
-        new_planted = planted if planted is not None else float(existing["planted"] or 0.0)
-        new_capacity = (
-            capacity
-            if (capacity is not None and capacity > 0)
-            else float(existing["capacity"] or 1000.0)
+        return _lookup_ledger_row(con, [primary_region], crop_key)
+
+    target_region = str(existing["region"])
+    new_planted = planted if planted is not None else float(existing["planted"] or 0.0)
+    new_capacity = (
+        capacity
+        if (capacity is not None and capacity > 0)
+        else float(existing["capacity"] or 1000.0)
+    )
+    new_price = float(live_price) if live_price is not None else existing["price"]
+    new_cost = float(cost_per_acre) if cost_per_acre is not None else existing["cost"]
+
+    with con:
+        con.execute(
+            """
+            UPDATE ledger
+            SET planted=?, capacity=?, price=?, cost=?
+            WHERE region=? AND crop=?
+            """,
+            (new_planted, new_capacity, new_price, new_cost, target_region, crop_key),
         )
-        new_price = float(live_price) if live_price is not None else existing["price"]
-        new_cost = float(cost_per_acre) if cost_per_acre is not None else existing["cost"]
-        with con:
-            con.execute(
-                """
-                UPDATE ledger
-                SET planted=?, capacity=?, price=?, cost=?
-                WHERE region=? AND crop=?
-                """,
-                (new_planted, new_capacity, new_price, new_cost, region, crop_key),
-            )
 
     return con.execute(
         "SELECT * FROM ledger WHERE region=? AND crop=?",
-        (region, crop_key),
+        (target_region, crop_key),
     ).fetchone()
 
 
@@ -259,7 +294,7 @@ def _normalize_step2(step2: dict[str, Any]) -> tuple[dict[str, Any], list[dict[s
             cost_per_acre = float(c["cost_per_acre"])
 
         live_price = c.get("live_price_per_quintal_inr")
-        fit = c.get("fit_score")
+        fit = c.get("ml_fit_score") if c.get("ml_fit_score") is not None else c.get("fit_score")
         if fit is None and c.get("overall_score_pct") is not None:
             fit = float(c["overall_score_pct"]) / 100.0
 
@@ -295,7 +330,8 @@ def rank_crops(
     use_live_supabase: bool = True,
 ) -> list[dict[str, Any]]:
     plot, crops = _normalize_step2(step2)
-    region = plot["region_code"] or plot["region"]
+    region_candidates = _region_variants(plot["region"], plot["region_code"])
+    primary_region = plot["region"] or plot["region_code"] or "default"
     area = plot["area_acres"]
     budget = float(plot["budget"]) if plot["budget"] is not None else None
 
@@ -306,7 +342,7 @@ def rank_crops(
     try:
         for c in crops:
             snap = live_snapshots.get(c["canonical_key"])
-            row = _hydrate_ledger_from_live(con, region, c, snap)
+            row = _hydrate_ledger_from_live(con, primary_region, region_candidates, c, snap)
 
             unit_price = c["live_price_per_quintal_inr"]
             if unit_price is None and row is not None and row["price"] is not None:
@@ -320,25 +356,24 @@ def rank_crops(
             if budget is not None and budget > 0 and total_cost is not None and total_cost > budget:
                 continue
 
-            if row is not None and row["capacity"] is not None and float(row["capacity"]) > 0:
-                pct: float | None = 100.0 * (float(row["planted"] or 0.0) + area) / float(row["capacity"])
+            planted_acres: float | None = float(row["planted"]) if (row is not None and row["planted"] is not None) else None
+            capacity_acres: float | None = float(row["capacity"]) if (row is not None and row["capacity"] is not None) else None
+
+            if capacity_acres is not None and capacity_acres > 0:
+                pct: float | None = 100.0 * ((planted_acres or 0.0) + area) / capacity_acres
             elif c["saturation_pct"] is not None:
                 pct = c["saturation_pct"]
             else:
                 pct = None
 
             if pct is None:
-                status = "uncalibrated"
-                penalty = 1.0
+                status, penalty = "uncalibrated", 1.0
             elif pct >= 90.0:
-                status = "high"
-                penalty = 0.2
+                status, penalty = "high", 0.15
             elif pct >= 70.0:
-                status = "moderate"
-                penalty = 0.8
+                status, penalty = "moderate", max(0.30, 1.0 - (pct - 50.0) / 70.0)
             else:
-                status = "low"
-                penalty = 1.0
+                status, penalty = "low", 1.0
 
             avg_yield = (sum(c["yield_range"]) / 2.0) if c["yield_range"] is not None else None
             profit: float | None = None
@@ -368,6 +403,8 @@ def rank_crops(
                 "decision_tier": c["decision_tier"] or ("no_live_quote" if unit_price is None else "needs_calibration"),
                 "live_price_per_quintal_inr": unit_price,
                 "expected_return_or_profit": round(profit) if profit is not None else None,
+                "planted_acres": planted_acres,
+                "capacity_acres": capacity_acres,
                 "saturation_status": status,
                 "saturation_pct": round(pct, 1) if pct is not None else None,
                 "score": round(score, 1) if score is not None else None,
@@ -410,6 +447,7 @@ def on_approve(
         raise ValueError("area_acres must be non-negative.")
 
     crop_key = _canonical_key(crop_id)
+    candidates = _region_variants(region)
     con = connect(db)
     rpc_response = None
     try:
@@ -419,31 +457,30 @@ def on_approve(
             if old:
                 old_delta = -float(old["acres"])
                 con.execute(
-                    "UPDATE ledger SET planted = MAX(0.0, planted - ?) WHERE region=? AND crop=?",
+                    "UPDATE ledger SET planted = MAX(0.0, planted - ?) WHERE LOWER(TRIM(region))=LOWER(TRIM(?)) AND crop=?",
                     (old["acres"], old["region"], old["crop"]),
                 )
 
-            existing = con.execute(
-                "SELECT * FROM ledger WHERE region=? AND crop=?",
-                (region, crop_key),
-            ).fetchone()
+            existing = _lookup_ledger_row(con, candidates, crop_key)
+            target_region = str(existing["region"]) if existing is not None else (candidates[-1] if candidates else region)
+
             if existing is None:
                 con.execute(
                     "INSERT INTO ledger(region, crop, planted, capacity, price, cost) VALUES(?,?,?,?,?,?)",
-                    (region, crop_key, 0.0, 1000.0, None, None),
+                    (target_region, crop_key, 0.0, 1000.0, None, None),
                 )
 
             con.execute(
                 "UPDATE ledger SET planted = planted + ? WHERE region=? AND crop=?",
-                (float(area_acres), region, crop_key),
+                (float(area_acres), target_region, crop_key),
             )
             con.execute(
                 "INSERT OR REPLACE INTO approvals(plot_id, region, crop, acres) VALUES(?,?,?,?)",
-                (plot_id, region, crop_key, float(area_acres)),
+                (plot_id, target_region, crop_key, float(area_acres)),
             )
             row = con.execute(
                 "SELECT planted, capacity FROM ledger WHERE region=? AND crop=?",
-                (region, crop_key),
+                (target_region, crop_key),
             ).fetchone()
 
         if sync_supabase:
@@ -464,7 +501,7 @@ def on_approve(
         result: dict[str, Any] = {
             "crop_name": crop_id,
             "canonical_key": crop_key,
-            "region": region,
+            "region": target_region,
             "committed_acres": float(row["planted"]),
             "saturation_pct": sat_pct,
         }
@@ -483,7 +520,8 @@ def simulate(
     use_live_supabase: bool = True,
 ) -> dict[str, Any]:
     plot, crops = _normalize_step2(step2)
-    region = plot["region_code"] or plot["region"]
+    region_candidates = _region_variants(plot["region"], plot["region_code"])
+    primary_region = plot["region"] or plot["region_code"] or "default"
     area = plot["area_acres"]
 
     crop = _find_crop(crops, crop_name)
@@ -495,7 +533,7 @@ def simulate(
 
     con = connect(db)
     try:
-        row = _hydrate_ledger_from_live(con, region, crop, snap)
+        row = _hydrate_ledger_from_live(con, primary_region, region_candidates, crop, snap)
     finally:
         con.close()
 

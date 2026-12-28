@@ -45,6 +45,32 @@ STATE_BY_REGION: Dict[str, str] = {
     "lucknow": "Uttar Pradesh",
     "ludhiana": "Punjab",
     "indore": "Madhya Pradesh",
+    "ludhiana": "Punjab",
+    "amritsar": "Punjab",
+    "karnal": "Haryana",
+    "hisar": "Haryana",
+    "meerut": "Uttar Pradesh",
+    "varanasi": "Uttar Pradesh",
+    "indore": "Madhya Pradesh",
+    "bhopal": "Madhya Pradesh",
+    "nagpur": "Maharashtra",
+    "nashik": "Maharashtra",
+    "pune": "Maharashtra",
+    "jaipur": "Rajasthan",
+    "jodhpur": "Rajasthan",
+    "ahmedabad": "Gujarat",
+    "rajkot": "Gujarat",
+    "guntur": "Andhra Pradesh",
+    "warangal": "Telangana",
+    "coimbatore": "Tamil Nadu",
+    "madurai": "Tamil Nadu",
+    "thanjavur": "Tamil Nadu",
+    "burdwan": "West Bengal",
+    "siliguri": "West Bengal",
+    "patna": "Bihar",
+    "cuttack": "Odisha",
+    "jorhat": "Assam",
+    "shimla": "Himachal Pradesh",
 }
 
 LEAFY_EXTRA_PROFILES: List[Dict[str, Any]] = [
@@ -108,6 +134,7 @@ LEAFY_EXTRA_PROFILES: List[Dict[str, Any]] = [
         "perishability": "high",
         "duration_days": 30,
     },
+
 ]
 
 

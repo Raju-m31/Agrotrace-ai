@@ -14,11 +14,12 @@ if str(ROOT) not in sys.path:
 
 from backend.ledger_sync import supabase_sync_enabled
 from backend.live_market import fetch_live_mandi_price
-from backend.pipeline import analyze_plot, approve_crop, simulate_crop
+from backend.pipeline import analyze_plot, analyze_crop_rotation, approve_crop, simulate_crop
 from backend.step3_ledger import connect as connect_ledger
 from backend.value_addition import build_final_verdict, commit_subproduct_plan
 from frontend import storage
 from frontend.agnes_explainer import build_agnes_full_playbook, explain_crop
+from frontend.agnes_crop_handbook import render_handbook
 
 
 st.set_page_config(
@@ -39,6 +40,7 @@ def read_json(name: str):
 PLOT_PRESETS = read_json("plots_and_soil_presets.json")
 SAMPLE = read_json("sample_step2_output.json")
 SAMPLE_CROPS = SAMPLE.get("candidate_crops", [])
+HANDBOOK_CROPS = read_json("handbook_crop_catalog.json")
 
 st.markdown(
     """
@@ -593,6 +595,7 @@ PAGES = [
     "Crop Comparison",
     "Regional Insights",
     "Agnes AI",
+    "Crop Growing Handbook",
     "Decision History",
     "Settings",
     "About",
@@ -605,6 +608,7 @@ ICONS = {
     "Crop Comparison": "▥",
     "Regional Insights": "⌁",
     "Agnes AI": "✧",
+    "Crop Growing Handbook": "🌱",
     "Decision History": "◷",
     "Settings": "⚙",
     "About": "ⓘ",
@@ -1129,7 +1133,6 @@ elif page == "Crop Planning":
         "Crop planning workspace",
         "Update plot constraints to recalculate weather, fit scores and regional ledger profit.",
     )
-    st.info("Saving planning inputs immediately updates live Step 1–2 agronomic fit and Step 3 ledger rankings across all pages.")
     with st.form("planning_form"):
         labels = {f["label"]: f for f in farms}
         selected_label = st.selectbox(
@@ -1170,6 +1173,121 @@ elif page == "Crop Planning":
             clear_runtime_caches()
             st.success("Planning inputs saved and pipeline recalculated.")
             st.rerun()
+
+
+    # ---------- Live farm weather dashboard ----------
+    section("LIVE FARM WEATHER", f"Weather forecast for {plot_label}")
+
+    daily_forecast = weather.get("daily_forecast") or []
+
+    if weather.get("source") == "open-meteo_live" and daily_forecast:
+        st.caption(
+            "Live Open-Meteo forecast for the selected farm coordinates. "
+            "Weather conditions may change as new forecasts are published."
+        )
+
+        m1, m2, m3, m4 = st.columns(4)
+        current_temp = weather.get("current_temp_c")
+        humidity = weather.get("current_humidity_pct")
+        wind_speed = weather.get("current_wind_kmh")
+        rain_total = weather.get("forecast_rain_mm")
+
+        m1.metric(
+            "Current temperature",
+            f"{float(current_temp):.1f} °C" if current_temp is not None else "—",
+        )
+        m2.metric(
+            "Humidity",
+            f"{float(humidity):.0f}%" if humidity is not None else "—",
+        )
+        m3.metric(
+            "Current wind",
+            f"{float(wind_speed):.1f} km/h" if wind_speed is not None else "—",
+        )
+        m4.metric(
+            "7-day rainfall",
+            f"{float(rain_total):.1f} mm" if rain_total is not None else "—",
+        )
+
+        forecast_df = pd.DataFrame(daily_forecast)
+
+        if not forecast_df.empty:
+            forecast_df["date"] = pd.to_datetime(
+                forecast_df["date"], errors="coerce"
+            ).dt.strftime("%a %d %b")
+
+            st.markdown("#### 7-day temperature forecast")
+            temp_columns = [
+                column for column in ("temp_max_c", "temp_min_c")
+                if column in forecast_df.columns
+            ]
+            if temp_columns:
+                temp_chart = forecast_df.set_index("date")[temp_columns].rename(
+                    columns={
+                        "temp_max_c": "Maximum temperature (°C)",
+                        "temp_min_c": "Minimum temperature (°C)",
+                    }
+                )
+                st.line_chart(temp_chart, use_container_width=True)
+
+            st.markdown("#### Daily rainfall forecast")
+            if "rain_mm" in forecast_df.columns:
+                rain_chart = forecast_df.set_index("date")[["rain_mm"]].rename(
+                    columns={"rain_mm": "Rainfall (mm)"}
+                )
+                st.bar_chart(rain_chart, use_container_width=True)
+
+            display_columns = {
+                "date": "Date",
+                "temp_max_c": "Max temp (°C)",
+                "temp_min_c": "Min temp (°C)",
+                "rain_mm": "Rain (mm)",
+                "rain_probability_pct": "Rain probability (%)",
+                "wind_max_kmh": "Max wind (km/h)",
+            }
+            available_columns = [
+                col for col in display_columns if col in forecast_df.columns
+            ]
+            st.dataframe(
+                forecast_df[available_columns].rename(columns=display_columns),
+                hide_index=True,
+                use_container_width=True,
+            )
+
+        flags = weather.get("climate_flags") or []
+        st.markdown("#### Agnes weather alerts")
+        if flags:
+            for flag in flags:
+                message = flag.replace("_", " ").capitalize()
+                st.warning(message)
+        else:
+            st.success("No major heat, heavy-rain or dry-spell flags detected by the current basic checks.")
+
+        ground1, ground2, ground3 = st.columns(3)
+        soil_top = weather.get("soil_moisture_top_pct")
+        soil_root = weather.get("soil_moisture_root_pct")
+        et0 = weather.get("et0_mm_day")
+
+        ground1.metric(
+            "Topsoil moisture",
+            f"{float(soil_top):.1f}%" if soil_top is not None else "Not available",
+        )
+        ground2.metric(
+            "Root-zone moisture",
+            f"{float(soil_root):.1f}%" if soil_root is not None else "Not available",
+        )
+        ground3.metric(
+            "FAO ET₀",
+            f"{float(et0):.2f} mm/day" if et0 is not None else "Not available",
+        )
+
+        st.caption("Weather source: Open-Meteo. Soil moisture and ET₀ are modelled estimates, not direct field sensor measurements.")
+    else:
+        st.warning(
+            "Live daily weather forecast is currently unavailable for this farm. "
+            "Check that the farm has valid latitude and longitude, then use "
+            "'Force refresh live data' in the sidebar."
+        )
 
     section("Planning history", "Your most recent saved planning inputs")
     plans = storage.get_plans(uid, 10)
@@ -1288,6 +1406,200 @@ elif page == "Recommendations":
                         st.session_state.agnes_messages.append({"role": "user", "content": q_text})
                         st.session_state.active_page = "Agnes AI"
                         st.rerun()
+
+
+    # ---------- AI Crop Rotation & Soil Recovery Planner ----------
+    st.divider()
+    st.subheader("🌾 AI Crop Rotation & Soil Recovery Planner")
+    st.write(
+        "Review recent planting history and build a three-season rotation "
+        "plan using the complete Agnes crop catalogue."
+    )
+
+    rotation_options = ["Not entered"] + [
+        item["crop_name"]
+        for item in HANDBOOK_CROPS
+        if item.get("crop_name")
+    ]
+
+    history_cols = st.columns(3)
+    history_labels = [
+        "Crop planted 3 seasons ago",
+        "Crop planted 2 seasons ago",
+        "Most recently planted crop",
+    ]
+    history_values = []
+
+    for idx, col in enumerate(history_cols):
+        with col:
+            value = st.selectbox(
+                history_labels[idx],
+                rotation_options,
+                key=f"agnes_rotation_history_{idx}",
+            )
+            if value != "Not entered":
+                history_values.append(value)
+
+    if st.button(
+        "🌱 Build my 3-season rotation plan",
+        key="agnes_build_rotation_plan",
+        type="primary",
+    ):
+        if not history_values:
+            st.warning("Enter at least one previous crop to build a rotation plan.")
+            st.session_state.pop("agnes_rotation_result", None)
+        else:
+            soil_data = analysis.get("soil_profile") or {
+                "ph": active.get("soil_ph"),
+                "nitrogen": active.get("nitrogen"),
+                "phosphorus": active.get("phosphorus"),
+                "potassium": active.get("potassium"),
+            }
+            st.session_state["agnes_rotation_result"] = analyze_crop_rotation(
+                crop_history=history_values,
+                soil_profile=soil_data,
+                current_season=plan.get("season", "Rabi"),
+            )
+
+    rotation_result = st.session_state.get("agnes_rotation_result")
+
+    if rotation_result:
+        st.markdown("#### Your rotation analysis")
+
+        repeated = rotation_result.get("repeated_recent_crops") or []
+        if repeated:
+            st.warning(
+                "Repeated crops detected in your entered history: "
+                + ", ".join(dict.fromkeys(repeated))
+            )
+        else:
+            st.success("No repeated crop identities detected in the entered history.")
+
+        st.caption(
+            f"Catalogue entries considered: {rotation_result['catalogue_entries']} · "
+            f"Unique crop identities after alias normalization: "
+            f"{rotation_result['unique_rotation_candidates']}"
+        )
+
+        if rotation_result.get("plans"):
+            st.markdown("#### Suggested next three seasons")
+            plan_rows = [
+                {
+                    "Season": item["season"],
+                    "Suggested crop": item["recommended_crop"],
+                    "Crop group": item["crop_group"],
+                    "Confidence": item["confidence"],
+                    "Reason": " ".join(item["reasons"]),
+                }
+                for item in rotation_result["plans"]
+            ]
+            st.dataframe(
+                pd.DataFrame(plan_rows),
+                hide_index=True,
+                use_container_width=True,
+            )
+
+            with st.expander("See alternative crops for each season"):
+                for item in rotation_result["plans"]:
+                    st.markdown(f"**{item['season']} alternatives**")
+                    alternatives = item.get("alternatives") or []
+                    if alternatives:
+                        st.dataframe(
+                            pd.DataFrame([
+                                {
+                                    "Crop": alt["crop_name"],
+                                    "Crop group": alt["category"],
+                                    "Reason": " ".join(alt["reasons"]),
+                                }
+                                for alt in alternatives
+                            ]),
+                            hide_index=True,
+                            use_container_width=True,
+                        )
+                    else:
+                        st.caption("No alternatives available.")
+
+        st.markdown("#### Soil information")
+        soil_values = rotation_result.get("soil_measurements_available") or {}
+        if soil_values:
+            st.write(soil_values)
+        else:
+            st.info("No soil-test measurements are currently available for this farm.")
+
+        st.info(rotation_result["nutrient_diagnosis"])
+        st.caption(rotation_result["method_note"])
+
+    # ---------- Explore the complete Agnes crop catalogue ----------
+    st.divider()
+    st.subheader("🌱 Explore All 63 Crops")
+    st.write(
+        "Discover crops available in the Agnes AI Farmer Handbook. "
+        "These handbook entries are separate from the numerically evaluated "
+        "recommendations above."
+    )
+
+    catalog_col1, catalog_col2 = st.columns([2, 1])
+
+    catalog_query = catalog_col1.text_input(
+        "Search the complete crop catalogue",
+        placeholder="Example: Wheat, Tomato, Coffee...",
+        key="handbook_catalog_search",
+    )
+
+    catalog_categories = sorted({
+        item.get("category", "Other")
+        for item in HANDBOOK_CROPS
+    })
+
+    selected_category = catalog_col2.selectbox(
+        "Filter by crop group",
+        ["All groups"] + catalog_categories,
+        key="handbook_catalog_category",
+    )
+
+    filtered_catalog = [
+        item for item in HANDBOOK_CROPS
+        if catalog_query.casefold() in item.get("crop_name", "").casefold()
+        and (
+            selected_category == "All groups"
+            or item.get("category", "Other") == selected_category
+        )
+    ]
+
+    st.caption(
+        f"Showing {len(filtered_catalog)} of {len(HANDBOOK_CROPS)} handbook entries."
+    )
+
+    if filtered_catalog:
+        st.dataframe(
+            pd.DataFrame([
+                {
+                    "Crop": item["crop_name"],
+                    "Crop group": item.get("category", "Other"),
+                    "Availability": "Agnes handbook available",
+                }
+                for item in filtered_catalog
+            ]),
+            hide_index=True,
+            use_container_width=True,
+        )
+
+        selected_handbook_crop = st.selectbox(
+            "Choose a crop to explore in Agnes",
+            [item["crop_name"] for item in filtered_catalog],
+            key="recommendation_handbook_crop",
+        )
+
+        if st.button(
+            "🌿 Explore this crop in Agnes Handbook",
+            key="open_selected_handbook_crop",
+            type="primary",
+        ):
+            st.session_state["agnes_selected_crop"] = selected_handbook_crop
+            st.session_state["active_page"] = "Crop Growing Handbook"
+            st.rerun()
+    else:
+        st.info("No crops match your search. Try another name or crop group.")
 
 
 # ---------- Crop Comparison ----------
@@ -1554,6 +1866,11 @@ elif page == "Settings":
     st.metric("Saved farm plots", len(get_user_farms(uid)))
     st.metric("Saved planning records", len(storage.get_plans(uid)))
     st.metric("Saved decisions", len(storage.get_decisions(uid)))
+
+
+# ---------- Crop Growing Handbook ----------
+elif page == "Crop Growing Handbook":
+    render_handbook()
 
 
 # ---------- About ----------

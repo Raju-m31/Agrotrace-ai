@@ -2,6 +2,8 @@
 
 import inspect
 import json
+import ssl
+import certifi
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -128,34 +130,73 @@ def resolve_state_for_region(region: str, explicit_state: str | None = None) -> 
 
 
 def _fetch_live_weather_7d(lat: float, lon: float) -> Dict[str, Any]:
+    """Fetch current conditions and a 7-day forecast from Open-Meteo."""
     params = urllib.parse.urlencode(
         {
             "latitude": lat,
             "longitude": lon,
-            "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum",
+            "current": (
+                "temperature_2m,relative_humidity_2m,apparent_temperature,"
+                "precipitation,weather_code,wind_speed_10m"
+            ),
+            "daily": (
+                "temperature_2m_max,temperature_2m_min,precipitation_sum,"
+                "precipitation_probability_max,weather_code,wind_speed_10m_max"
+            ),
             "forecast_days": "7",
             "timezone": "auto",
         }
     )
     url = f"https://api.open-meteo.com/v1/forecast?{params}"
     req = urllib.request.Request(url, headers={"User-Agent": "AgroTraceAI/1.0"})
-    with urllib.request.urlopen(req, timeout=6) as resp:
+
+    ssl_context = ssl.create_default_context(cafile=certifi.where())
+    with urllib.request.urlopen(req, context=ssl_context, timeout=8) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
 
     daily = payload.get("daily") or {}
-    tmax = [float(v) for v in (daily.get("temperature_2m_max") or []) if v is not None]
-    tmin = [float(v) for v in (daily.get("temperature_2m_min") or []) if v is not None]
-    rain = [float(v) for v in (daily.get("precipitation_sum") or []) if v is not None]
+    current = payload.get("current") or {}
+
+    tmax = daily.get("temperature_2m_max") or []
+    tmin = daily.get("temperature_2m_min") or []
+    rain = daily.get("precipitation_sum") or []
+    rain_probability = daily.get("precipitation_probability_max") or []
+    weather_codes = daily.get("weather_code") or []
+    wind = daily.get("wind_speed_10m_max") or []
+    dates = daily.get("time") or []
+
+    valid_max = [float(v) for v in tmax if v is not None]
+    valid_min = [float(v) for v in tmin if v is not None]
+    valid_rain = [float(v) for v in rain if v is not None]
 
     avg_temp = (
-        round(((sum(tmax) / max(len(tmax), 1)) + (sum(tmin) / max(len(tmin), 1))) / 2.0, 1)
-        if tmax and tmin
-        else 25.0
+        round(
+            (
+                sum(valid_max) / len(valid_max)
+                + sum(valid_min) / len(valid_min)
+            ) / 2.0,
+            1,
+        )
+        if valid_max and valid_min else 25.0
     )
-    max_7d = round(max(tmax), 1) if tmax else 31.0
-    rain_7d = round(sum(rain), 1) if rain else 12.0
+    max_7d = round(max(valid_max), 1) if valid_max else 31.0
+    rain_7d = round(sum(valid_rain), 1) if valid_rain else 12.0
 
-    flags: List[str] = []
+    forecast = []
+    for i, day in enumerate(dates):
+        forecast.append({
+            "date": day,
+            "temp_max_c": tmax[i] if i < len(tmax) else None,
+            "temp_min_c": tmin[i] if i < len(tmin) else None,
+            "rain_mm": rain[i] if i < len(rain) else None,
+            "rain_probability_pct": (
+                rain_probability[i] if i < len(rain_probability) else None
+            ),
+            "weather_code": weather_codes[i] if i < len(weather_codes) else None,
+            "wind_max_kmh": wind[i] if i < len(wind) else None,
+        })
+
+    flags = []
     if max_7d >= 36.0:
         flags.append("heat_stress_watch")
     if rain_7d >= 60.0:
@@ -168,10 +209,16 @@ def _fetch_live_weather_7d(lat: float, lon: float) -> Dict[str, Any]:
         "max_temp_7d_c": max_7d,
         "forecast_rain_mm": rain_7d,
         "climate_flags": flags,
+        "current_temp_c": current.get("temperature_2m"),
+        "feels_like_c": current.get("apparent_temperature"),
+        "current_humidity_pct": current.get("relative_humidity_2m"),
+        "current_precipitation_mm": current.get("precipitation"),
+        "current_weather_code": current.get("weather_code"),
+        "current_wind_kmh": current.get("wind_speed_10m"),
+        "daily_forecast": forecast,
         "source": "open-meteo_live",
         "fetched_at": datetime.now(timezone.utc).isoformat(),
     }
-
 
 def _score_crop_agronomic_fit(
     profile: Dict[str, Any],
@@ -565,3 +612,193 @@ def simulate_crop(
             for extra in extra_acres
         ]
     return sim
+
+def analyze_crop_rotation(
+    crop_history: List[str],
+    soil_profile: Optional[Dict[str, Any]] = None,
+    current_season: str = "Rabi",
+) -> Dict[str, Any]:
+    """Build a conservative, catalogue-wide crop rotation plan.
+
+    Rotation is based on crop identity and broad catalogue groups.
+    It does not claim nutrient depletion without suitable soil-test
+    units and locally validated reference ranges.
+    """
+    catalogue = _load_json("handbook_crop_catalog.json", [])
+    if not isinstance(catalogue, list):
+        catalogue = []
+
+    aliases = {
+        "rice paddy": "rice",
+        "paddy rice": "rice",
+        "sorghum jowar": "sorghum",
+        "chickpea bengal gram": "chickpea",
+        "bengal gram chickpea": "chickpea",
+        "pigeon pea tur arhar": "pigeon pea",
+        "pigeon pea toor dal": "pigeon pea",
+        "finger millet ragi": "finger millet",
+        "pearl millet bajra": "pearl millet",
+        "green gram moong": "green gram",
+        "black gram urad": "black gram",
+        "mustard rapeseed": "mustard",
+        "sesame til": "sesame",
+        "pumpkin gourd": "pumpkin",
+    }
+
+    def clean(value: Any) -> str:
+        import re
+        return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
+
+    def canonical(value: Any) -> str:
+        key = clean(value)
+        return aliases.get(key, key)
+
+    # Keep one catalogue entry per crop identity, while retaining
+    # the original catalogue name and category for display.
+    unique_crops: List[Dict[str, str]] = []
+    seen = set()
+
+    for item in catalogue:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("crop_name") or "").strip()
+        if not name:
+            continue
+        key = canonical(name)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique_crops.append({
+            "crop_name": name,
+            "category": str(item.get("category") or "Other"),
+            "identity": key,
+        })
+
+    history = [
+        str(name).strip()
+        for name in (crop_history or [])
+        if str(name).strip()
+    ]
+    history_keys = [canonical(name) for name in history]
+
+    def crop_group(name: str) -> str:
+        item = next(
+            (c for c in unique_crops if c["identity"] == canonical(name)),
+            None,
+        )
+        return item["category"] if item else "Unknown"
+
+    history_groups = [crop_group(name) for name in history]
+    recent_keys = history_keys[-2:]
+    last_group = history_groups[-1] if history_groups else None
+
+    # Pulse classification uses the catalogue's crop group.
+    # This is a broad rotation heuristic, not a claim about every
+    # crop's nitrogen-fixation performance.
+    def is_pulse(group: str) -> bool:
+        return "pulse" in group.lower() or "legume" in group.lower()
+
+    season_order = ["Rabi", "Summer", "Kharif"]
+    season = next(
+        (s for s in season_order if s.lower() == str(current_season).lower()),
+        "Rabi",
+    )
+    start_index = season_order.index(season)
+
+    plans = []
+    simulated_history = list(history_keys)
+    simulated_groups = list(history_groups)
+
+    for offset in range(1, 4):
+        previous_group = simulated_groups[-1] if simulated_groups else None
+        previous_keys = simulated_history[-2:]
+
+        scored = []
+        for crop in unique_crops:
+            group = crop["category"]
+            score = 0.0
+            reasons = []
+
+            if crop["identity"] in previous_keys:
+                score -= 5.0
+                reasons.append("Recently planted crop; repetition discouraged.")
+
+            if previous_group and group == previous_group:
+                score -= 2.0
+                reasons.append("Same broad crop group as the previous crop.")
+            elif previous_group:
+                score += 1.0
+                reasons.append("Changes the broad crop group.")
+
+            if previous_group and is_pulse(group) and not is_pulse(previous_group):
+                score += 1.5
+                reasons.append(
+                    "Pulse-group option; may support diversification "
+                    "when locally suitable."
+                )
+
+            if not reasons:
+                reasons.append("Catalogue option; check local suitability.")
+
+            scored.append({
+                "crop_name": crop["crop_name"],
+                "category": group,
+                "score": round(score, 2),
+                "reasons": reasons,
+                "confidence": "Group-level only",
+            })
+
+        scored.sort(
+            key=lambda item: (
+                -item["score"],
+                item["crop_name"].casefold(),
+            )
+        )
+
+        if not scored:
+            break
+
+        selected = scored[0]
+        selected_season = season_order[(start_index + offset) % len(season_order)]
+
+        plans.append({
+            "season": selected_season,
+            "recommended_crop": selected["crop_name"],
+            "crop_group": selected["category"],
+            "reasons": selected["reasons"],
+            "confidence": selected["confidence"],
+            "alternatives": scored[1:6],
+            "candidates_considered": len(scored),
+        })
+
+        simulated_history.append(canonical(selected["crop_name"]))
+        simulated_groups.append(selected["category"])
+
+    soil = soil_profile or {}
+    measured_soil = {
+        key: soil.get(key)
+        for key in ("ph", "nitrogen", "phosphorus", "potassium")
+        if soil.get(key) is not None
+    }
+
+    return {
+        "catalogue_entries": len(catalogue),
+        "unique_rotation_candidates": len(unique_crops),
+        "history": history,
+        "history_groups": history_groups,
+        "repeated_recent_crops": [
+            name for name in history
+            if history_keys.count(canonical(name)) > 1
+        ],
+        "plans": plans,
+        "soil_measurements_available": measured_soil,
+        "nutrient_diagnosis": (
+            "Not assessed: compatible soil-test units and local reference "
+            "ranges are required before identifying nutrient depletion."
+        ),
+        "method_note": (
+            "Suggestions use crop identity and broad catalogue groups. "
+            "Validate crop suitability, season, rotation interval and "
+            "soil requirements with local agricultural guidance."
+        ),
+    }

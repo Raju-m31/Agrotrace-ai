@@ -537,11 +537,28 @@ def build_live_state(active_farm: dict, plan_vals: dict) -> tuple[dict, list[dic
                     }
                 )
 
-        if merged and all(float(m.get("fit_score") or 0.0) == 0.0 for m in merged):
-            total = max(len(merged), 1)
-            for i, m in enumerate(merged):
-                rank_pos = int(m.get("rank") or (i + 1))
-                m["fit_score"] = round(max(0.25, 1.0 - ((rank_pos - 1) / total) * 0.65), 3)
+        step2_fits = [float(m.get("fit_score") or 0.0) for m in merged]
+        has_any_real_fit = any(v > 0.0 for v in step2_fits)
+        total_pool = max(len(merged), 1)
+
+        for idx, m in enumerate(merged):
+            s3_fit = _extract_fit_score(
+                {"fit_score": m.get("score") if (m.get("score") or 0) <= 1 else None}
+            )
+            cur_fit = float(m.get("fit_score") or 0.0)
+            if cur_fit <= 0.0 and s3_fit > 0.0:
+                cur_fit = s3_fit
+            if cur_fit <= 0.0 and not has_any_real_fit:
+                rank_pos = int(m.get("rank") or (idx + 1))
+                cur_fit = round(max(0.25, 1.0 - ((rank_pos - 1) / total_pool) * 0.65), 3)
+            m["fit_score"] = cur_fit
+
+            if (
+                m.get("current_acres") is None
+                and m.get("max_acres") is None
+                and m.get("saturation_pct") == 0.0
+            ):
+                m["saturation_pct"] = None
 
         ranked_order = sorted(
             [m for m in merged if m.get("rank") is not None],
@@ -1046,9 +1063,11 @@ elif page == "Recommendations":
             f"water {plan['water']}, season {plan['season']}). Increase budget or lower acreage in Crop Planning."
         )
 
+    sort_slug = _norm_crop_key(order)
     for start in range(0, len(visible), 2):
         cols = st.columns(2)
-        for col, crop in zip(cols, visible[start : start + 2]):
+        for col_idx, (col, crop) in enumerate(zip(cols, visible[start : start + 2])):
+            crop_key = _norm_crop_key(crop.get("crop_name")) or f"idx{start + col_idx}"
             y = crop.get("yield_range_quintals") or {}
             y_low = y.get("low")
             y_high = y.get("high")
@@ -1102,7 +1121,10 @@ elif page == "Recommendations":
                             st.dataframe(pd.DataFrame(sim["scenarios"]), hide_index=True, use_container_width=True)
                         st.caption(explanation["disclaimer"])
 
-                    if st.button("Ask Agnes about this crop", key=f"agnes_{crop['crop_name']}"):
+                    if st.button(
+                        "Ask Agnes about this crop",
+                        key=f"agnes_{sort_slug}_{start}_{col_idx}_{crop_key}",
+                    ):
                         q_text = f"Explain {crop['crop_name']} for my current plan."
                         st.session_state.agnes_messages.append({"role": "user", "content": q_text})
                         st.session_state.active_page = "Agnes AI"

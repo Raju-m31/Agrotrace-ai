@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -34,6 +36,10 @@ _NON_CROP_TERMS = {
     "livestock",
 }
 
+_ANALYSIS_CACHE: dict[str, tuple[float, Dict[str, Any]]] = {}
+_ANALYSIS_TTL_S = 900.0
+_ANALYSIS_MAX_ENTRIES = 128
+
 
 def _is_valid_crop_name(name: str | None) -> bool:
     cleaned = re.sub(r"\s+", " ", (name or "").strip().lower())
@@ -63,6 +69,13 @@ def _extract_fit_pct(row: Dict[str, Any]) -> float:
             if fval > 0.0:
                 return round(min(100.0, fval), 1)
     return 0.0
+
+
+def _scrub_stale_zero_fit_text(text: str | None, fit_pct: float) -> str:
+    txt = str(text or "")
+    if fit_pct > 0.0 and "fit=0%" in txt:
+        return re.sub(r"fit=0(?:\.0)?%", f"fit={fit_pct:.0f}%", txt)
+    return txt
 
 
 def _persist_step1_telemetry(place_query: str, step1: Dict[str, Any]) -> None:
@@ -202,11 +215,16 @@ def _enrich_crops_with_real_yield_and_economics(
 
     return enriched
 
-import os
-import time
 
-_ANALYSIS_CACHE: dict[str, tuple[float, Dict[str, Any]]] = {}
-_ANALYSIS_TTL_S = 900.0
+def _prune_analysis_cache(now: float) -> None:
+    expired = [k for k, (ts, _) in _ANALYSIS_CACHE.items() if (now - ts) >= _ANALYSIS_TTL_S]
+    for k in expired:
+        _ANALYSIS_CACHE.pop(k, None)
+    if len(_ANALYSIS_CACHE) >= _ANALYSIS_MAX_ENTRIES:
+        oldest = sorted(_ANALYSIS_CACHE.items(), key=lambda kv: kv[1][0])
+        for k, _ in oldest[: len(_ANALYSIS_CACHE) - _ANALYSIS_MAX_ENTRIES + 1]:
+            _ANALYSIS_CACHE.pop(k, None)
+
 
 def analyze_plot(
     plot_input: Dict[str, Any],
@@ -226,6 +244,8 @@ def analyze_plot(
     cache_key = repr((
         plot_input.get("plot_id"),
         place_query,
+        plot_input.get("lat"),
+        plot_input.get("lon"),
         plot_input.get("season"),
         plot_input.get("water_availability"),
         round(float(plot_input.get("area_acres") or 0), 2),
@@ -308,16 +328,24 @@ def analyze_plot(
     except TypeError:
         step3_raw = rank_crops(step2_payload, db=db, top_n=top_n)
 
+    step2_by_key = {_norm_key(row.get("crop_name")): row for row in ranked_crops}
     step3_ranked: list[Dict[str, Any]] = []
     for idx, row in enumerate(step3_raw or [], start=1):
         if not _is_valid_crop_name(row.get("crop_name")):
             continue
         item = dict(row)
         item["rank"] = idx
+        key = _norm_key(item.get("crop_name"))
+        base = step2_by_key.get(key) or {}
+        fit_pct = _extract_fit_pct(item) or _extract_fit_pct(base)
+        if fit_pct > 0.0:
+            item["overall_score_pct"] = fit_pct
+            item["fit_score"] = round(fit_pct / 100.0, 4)
+        if item.get("why_ranked"):
+            item["why_ranked"] = _scrub_stale_zero_fit_text(item["why_ranked"], fit_pct)
         step3_ranked.append(item)
 
     step3_by_key = {_norm_key(row.get("crop_name")): row for row in step3_ranked}
-    step2_by_key = {_norm_key(row.get("crop_name")): row for row in ranked_crops}
 
     enriched_crops: list[Dict[str, Any]] = []
     for item in ranked_crops:
@@ -337,19 +365,13 @@ def analyze_plot(
                 if s3.get(k) is not None:
                     merged[k] = s3[k]
             s3_fit = _extract_fit_pct(s3)
-            if s3_fit > 0.0:
-                merged["overall_score_pct"] = s3_fit
-                merged["fit_score"] = round(s3_fit / 100.0, 4)
+            effective_fit = s3_fit if s3_fit > 0.0 else _extract_fit_pct(merged)
+            if effective_fit > 0.0:
+                merged["overall_score_pct"] = effective_fit
+                merged["fit_score"] = round(effective_fit / 100.0, 4)
+            if merged.get("why_ranked"):
+                merged["why_ranked"] = _scrub_stale_zero_fit_text(merged["why_ranked"], effective_fit)
         enriched_crops.append(merged)
-
-    # Backfill fit_score on step3_ranked entries so downstream consumers never see 0
-    for row in step3_ranked:
-        key = _norm_key(row.get("crop_name"))
-        base = step2_by_key.get(key) or {}
-        fit_pct = _extract_fit_pct(row) or _extract_fit_pct(base)
-        if fit_pct > 0.0:
-            row["overall_score_pct"] = fit_pct
-            row["fit_score"] = round(fit_pct / 100.0, 4)
 
     counts = {
         "actionable": sum(1 for c in enriched_crops if c.get("decision_tier") == "actionable"),
@@ -381,8 +403,10 @@ def analyze_plot(
         "step3_ranked_crops": step3_ranked,
         "step2_payload": step2_payload,
     }
-    _ANALYSIS_CACHE[cache_key] = (time.monotonic(), result)
+    _prune_analysis_cache(now)
+    _ANALYSIS_CACHE[cache_key] = (now, result)
     return result
+
 
 def simulate_crop(
     analysis_or_step2: Dict[str, Any],

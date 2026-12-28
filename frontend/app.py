@@ -12,10 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backend.ledger_sync import supabase_sync_enabled
+from backend.live_market import fetch_live_mandi_price
 from backend.pipeline import analyze_plot, approve_crop, simulate_crop
 from backend.step3_ledger import connect as connect_ledger
+from backend.value_addition import build_final_verdict, commit_subproduct_plan
 from frontend import storage
-from frontend.agnes_explainer import explain_crop
+from frontend.agnes_explainer import build_agnes_full_playbook, explain_crop
 
 
 st.set_page_config(
@@ -60,7 +63,6 @@ h1{font-weight:800}
 [data-testid="stMarkdownContainer"] p,[data-testid="stMarkdownContainer"] li,[data-testid="stMarkdownContainer"] span{color:#111111 !important}
 [data-testid="stCaptionContainer"] p{color:#2c3530 !important;font-weight:500}
 
-/* Widget labels & control bars (Selectbox, Multiselect, Inputs) */
 [data-testid="stWidgetLabel"] label,[data-testid="stWidgetLabel"] p,.stTextInput label,.stNumberInput label,.stSelectbox label,.stMultiSelect label,.stTextArea label,.stRadio>label,.stSlider label{color:#111111 !important;font-weight:700 !important;opacity:1 !important}
 [data-baseweb="input"],[data-baseweb="base-input"],[data-baseweb="textarea"],[data-baseweb="select"]>div,[data-baseweb="select"] div[class*="control"]{background:#ffffff !important;border:1.5px solid #9eb3a3 !important;border-radius:10px !important;color:#111111 !important}
 [data-baseweb="input"] input,[data-baseweb="textarea"] textarea,[data-baseweb="select"] span,[data-baseweb="select"] div,[data-baseweb="select"] input{color:#111111 !important;-webkit-text-fill-color:#111111 !important}
@@ -74,7 +76,6 @@ h1{font-weight:800}
 [data-baseweb="tag"] span{color:#111111 !important}
 [data-testid="stChatInput"],[data-testid="stChatInput"] textarea{background:#ffffff !important;color:#111111 !important;-webkit-text-fill-color:#111111 !important;border-color:#9eb3a3 !important}
 
-/* Metrics, Buttons, Expanders & Alert Boxes */
 [data-testid="stMetric"]{background:#ffffff !important;border:1px solid var(--line);padding:16px 17px;border-radius:16px;box-shadow:0 3px 14px #1c392608}
 [data-testid="stMetricLabel"],[data-testid="stMetricLabel"] p{color:#111111 !important;font-weight:700 !important}
 [data-testid="stMetricValue"],[data-testid="stMetricValue"] *,[data-testid="stMetricDelta"],[data-testid="stMetricDelta"] *{color:#111111 !important;-webkit-text-fill-color:#111111 !important;font-family:'Manrope',sans-serif}
@@ -358,14 +359,17 @@ if "plan_values" not in st.session_state:
         "notes": "",
     }
 
+if "force_market_refresh" not in st.session_state:
+    st.session_state.force_market_refresh = False
 
-@st.cache_data(ttl=600, show_spinner=False)
-def run_live_analysis(plot_input_json: str) -> dict:
+
+@st.cache_data(ttl=300, show_spinner=False)
+def run_live_analysis(plot_input_json: str, refresh_nonce: int = 0) -> dict:
     plot_input = json.loads(plot_input_json)
-    return analyze_plot(plot_input)
+    return analyze_plot(plot_input, force_refresh=bool(refresh_nonce))
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def _fetch_ledger_population_cached(region: str, keys_tuple: tuple[str, ...]) -> dict[str, tuple[float, float, float]]:
     pop_map: dict[str, tuple[float, float, float]] = {}
     if not keys_tuple:
@@ -404,7 +408,9 @@ def _fetch_ledger_population(region: str, crop_names: list[str]) -> dict[str, tu
     return _fetch_ledger_population_cached(region, keys)
 
 
-def build_live_state(active_farm: dict, plan_vals: dict) -> tuple[dict, list[dict], list[dict], bool, str]:
+def build_live_state(
+    active_farm: dict, plan_vals: dict, force_refresh: bool = False
+) -> tuple[dict, list[dict], list[dict], bool, str]:
     """Run live Step 1-2 + Step 3 pipeline, falling back to sample data if needed."""
     plot_input = {
         "plot_id": active_farm["plot_id"],
@@ -432,7 +438,8 @@ def build_live_state(active_farm: dict, plan_vals: dict) -> tuple[dict, list[dic
         }
 
     try:
-        analysis = run_live_analysis(json.dumps(plot_input, sort_keys=True))
+        nonce = 1 if force_refresh else 0
+        analysis = run_live_analysis(json.dumps(plot_input, sort_keys=True), refresh_nonce=nonce)
         step1_2 = analysis.get("step1_2") or {}
         if "constraints" not in analysis and step1_2.get("constraints"):
             analysis = {**analysis, "constraints": step1_2["constraints"]}
@@ -608,9 +615,11 @@ if "agnes_messages" not in st.session_state:
     st.session_state.agnes_messages = []
 
 plan = st.session_state.plan_values
-analysis, crops, ranked_crops, is_live, live_error = build_live_state(active, plan)
+do_force = bool(st.session_state.force_market_refresh)
+analysis, crops, ranked_crops, is_live, live_error = build_live_state(active, plan, force_refresh=do_force)
 weather = analysis.get("weather_climate") or {}
 region = analysis.get("region") or active["region"]
+state_name = (analysis.get("location") or {}).get("state") or analysis.get("state") or "Karnataka"
 plot_label = active["label"]
 state_sig = (
     f"{active['plot_id']}|{region}|{plan['season']}|{plan['water']}|"
@@ -647,17 +656,38 @@ with st.sidebar:
     st.divider()
     st.markdown("<div class='small-label'>ACTIVE FARM</div>", unsafe_allow_html=True)
     st.write(f"**{plot_label}**")
-    st.caption(region)
+    st.caption(f"{region}, {state_name}")
+
     if is_live:
         st.markdown("<span class='status-live'>● LIVE PIPELINE & WEATHER</span>", unsafe_allow_html=True)
         if weather:
+            soil_m = weather.get("soil_moisture_top_pct")
+            et0 = weather.get("et0_mm_day")
+            extra_ground = f" · Soil {soil_m}% · ET₀ {et0} mm/d" if soil_m is not None else ""
             st.caption(
                 f"Avg {weather.get('avg_temp_c', '—')}°C · Max {weather.get('max_temp_7d_c', '—')}°C · "
-                f"7d rain {weather.get('forecast_rain_mm', '—')} mm"
+                f"7d rain {weather.get('forecast_rain_mm', '—')} mm{extra_ground}"
             )
     else:
         st.markdown("<span class='status-sample'>● FALLBACK SAMPLE DATA</span>", unsafe_allow_html=True)
         st.caption(f"Live fallback active: {live_error}")
+
+    if st.button("↻ Force refresh live data", key="sidebar_force_refresh", use_container_width=True):
+        st.session_state.force_market_refresh = True
+        clear_runtime_caches()
+        st.rerun()
+
+    probe_crop = ranked_crops[0]["crop_name"] if ranked_crops else "Onion"
+    sample_price = fetch_live_mandi_price(probe_crop, state=state_name, force_refresh=do_force)
+    st.session_state.force_market_refresh = False
+
+    stale_tag = " · STALE" if sample_price.get("is_stale") else ""
+    arrival_tag = f" ({sample_price['arrival_date']})" if sample_price.get("arrival_date") else ""
+    st.caption(
+        f"Weather: {weather.get('source', 'Open-Meteo')} · "
+        f"Mandi: {sample_price['source']}{arrival_tag}{stale_tag} · "
+        f"Ledger: {'Supabase Synced' if supabase_sync_enabled() else 'Local SQLite'}"
+    )
 
 page = st.session_state.active_page
 
@@ -677,20 +707,33 @@ def section(title: str, sub: str = ""):
     )
 
 
-def fig_style(fig, height: int = 320):
+def fig_style(fig, height: int = 390, rotate_labels: bool = False):
     fig.update_layout(
         template="plotly_white",
         height=height,
-        margin=dict(l=16, r=16, t=44, b=16),
+        margin=dict(l=24, r=24, t=72, b=135 if rotate_labels else 52),
         paper_bgcolor="#ffffff",
         plot_bgcolor="#ffffff",
-        font=dict(family="DM Sans", color="#111111", size=13),
-        title=dict(font=dict(color="#111111", size=16)),
-        legend=dict(orientation="h", y=1.12, x=0, font=dict(color="#111111")),
+        font=dict(family="DM Sans", color="#111111", size=12),
+        title=dict(font=dict(color="#111111", size=15)),
+        legend=dict(orientation="h", y=1.14, x=0, font=dict(color="#111111")),
         showlegend=False,
     )
-    fig.update_xaxes(showgrid=False, zeroline=False, tickfont=dict(color="#111111"), title_font=dict(color="#111111"))
-    fig.update_yaxes(showgrid=True, gridcolor="#e3e8e2", zeroline=False, tickfont=dict(color="#111111"), title_font=dict(color="#111111"))
+    fig.update_xaxes(
+        showgrid=False,
+        zeroline=False,
+        tickangle=-40 if rotate_labels else 0,
+        automargin=True,
+        tickfont=dict(color="#111111", size=11),
+        title_font=dict(color="#111111"),
+    )
+    fig.update_yaxes(
+        showgrid=True,
+        gridcolor="#e3e8e2",
+        zeroline=False,
+        tickfont=dict(color="#111111"),
+        title_font=dict(color="#111111"),
+    )
     return fig
 
 
@@ -698,6 +741,7 @@ CROP_DF_COLS = [
     "Crop",
     "Rank",
     "Fit score (%)",
+    "Live Price (₹/q)",
     "Estimated cost (₹)",
     "Est. profit (₹)",
     "Saturation (%)",
@@ -707,15 +751,25 @@ CROP_DF_COLS = [
 ]
 
 
-def crop_df() -> pd.DataFrame:
+def crop_df(include_unranked: bool = True) -> pd.DataFrame:
     if not crops:
         return pd.DataFrame(columns=CROP_DF_COLS)
     rows = []
     for c in crops:
+        rank_raw = c.get("rank")
+        if not include_unranked and rank_raw is None and float(c.get("fit_score", 0)) <= 0.0:
+            continue
         yr = c.get("yield_range_quintals") or {}
         expected_q = yr.get("expected")
         if expected_q is None and isinstance(c.get("yield_range"), (list, tuple)) and len(c["yield_range"]) >= 2:
             expected_q = round((sum(c["yield_range"]) / 2.0) * float(plan["area"]), 1)
+
+        est_cost = int(c.get("estimated_cost_inr") or 0)
+        live_price = float(c.get("live_price_per_quintal_inr") or 0.0)
+        profit_raw = c.get("expected_return_or_profit")
+        if profit_raw is None and expected_q is not None and live_price > 0:
+            profit_raw = round((live_price * float(expected_q)) - est_cost)
+
         planted = c.get("current_acres")
         cap = c.get("max_acres")
         pop_cell = (
@@ -726,16 +780,18 @@ def crop_df() -> pd.DataFrame:
         rows.append(
             {
                 "Crop": c["crop_name"],
-                "Rank": c.get("rank") if c.get("rank") is not None else "—",
+                "Rank": rank_raw if rank_raw is not None else "—",
                 "Fit score (%)": round(float(c.get("fit_score", 0)) * 100, 1),
-                "Estimated cost (₹)": int(c.get("estimated_cost_inr", 0)),
-                "Est. profit (₹)": int(c.get("expected_return_or_profit") or 0),
+                "Live Price (₹/q)": int(live_price),
+                "Estimated cost (₹)": est_cost,
+                "Est. profit (₹)": int(profit_raw or 0),
                 "Saturation (%)": c.get("saturation_pct") if c.get("saturation_pct") is not None else 0.0,
                 "Crop population": pop_cell,
                 "Expected yield (quintals)": expected_q,
                 "Risk flags": ", ".join(c.get("risk_flags", [])) or "None",
             }
         )
+    rows.sort(key=lambda r: (r["Rank"] == "—", int(r["Rank"]) if r["Rank"] != "—" else 9999, -r["Fit score (%)"]))
     return pd.DataFrame(rows, columns=CROP_DF_COLS)
 
 
@@ -760,7 +816,7 @@ def _explain_cached(sig: str, crop_name: str, crop_json: str, sim_json: str, ana
                 "title": f"{res.get('crop_name', crop_name)} ({res.get('confidence_label', 'Prototype Fit')})",
                 "positives": [res["summary_reason"], *(res.get("agronomic_tips") or [])],
                 "cautions": [res["market_warning"]] if res.get("market_warning") else [],
-                "disclaimer": f"Source: {res.get('source', 'agnes_ai')} · Prototype fit model on synthetic agronomic profiles.",
+                "disclaimer": f"Source: {res.get('source', 'agnes_ai')} · Prototype fit model on agronomic profiles.",
                 "simulation": sim_obj,
             }
     except TypeError:
@@ -786,18 +842,118 @@ def get_crop_explanation(crop: dict) -> dict:
     return _explain_cached(state_sig, crop["crop_name"], c_json, s_json, a_json)
 
 
+def render_final_verdict(section_key: str) -> None:
+    verdict = build_final_verdict(crops, ranked_crops, plan, region, state=state_name, weather=weather)
+    section("Final Verdict & Action Plan", "Conflict-checked summary for your plot, budget, and local market")
+
+    v_best = verdict["what_should_be_grown"]
+    v_can = verdict["what_can_be_grown"]
+    v_done = verdict["what_can_be_done"]
+    v_tips = verdict["other_suggestions"]
+
+    c_a, c_b = st.columns(2)
+    with c_a:
+        with st.container(border=True):
+            st.markdown("#### 1. What SHOULD be grown (Best Overall Pick)")
+            if v_best:
+                sat_label = f"{v_best['saturation_pct']:.1f}%" if v_best.get("saturation_pct") is not None else "Low / Open"
+                bundle_note = (
+                    f" (~₹{v_best['bundle_price_inr']:.0f}/bundle)"
+                    if v_best.get("bundle_price_inr")
+                    else ""
+                )
+                st.success(
+                    f"**{v_best['crop_name']}** — Fit **{float(v_best.get('fit_score', 0))*100:.0f}%**, "
+                    f"Est. profit **{_fmt_inr_compact(v_best.get('expected_return_or_profit'))}**, "
+                    f"Regional saturation **{sat_label}**."
+                )
+                st.caption(
+                    f"Est. cost ₹{float(v_best.get('estimated_cost_inr', 0)):,.0f} vs. ₹{float(plan['budget']):,.0f} budget · "
+                    f"Rate ₹{float(v_best.get('live_price_per_quintal_inr') or 0):,.0f}/q{bundle_note} "
+                    f"[{v_best.get('price_source', 'live')}]."
+                )
+            else:
+                st.warning("No single crop fits your current budget/area without risk—adjust inputs in Crop Planning.")
+
+    with c_b:
+        with st.container(border=True):
+            st.markdown("#### 2. What CAN be grown (Budget & Terrain Viable)")
+            if v_can:
+                for item in v_can:
+                    sat_txt = f"{item['saturation_pct']:.0f}% sat" if item.get("saturation_pct") is not None else "open"
+                    st.markdown(
+                        f"- **{item['crop_name']}** — Fit {float(item.get('fit_score', 0))*100:.0f}% · "
+                        f"Cost ₹{float(item.get('estimated_cost_inr', 0)):,.0f} · "
+                        f"Profit {_fmt_inr_compact(item.get('expected_return_or_profit'))} ({sat_txt})"
+                    )
+            else:
+                st.caption("Increase budget or reduce acreage to unlock viable alternatives.")
+
+    c_c, c_d = st.columns(2)
+    with c_c:
+        with st.container(border=True):
+            st.markdown("#### 3. What CAN be done with it (Sub-Products & Clash Check)")
+            if v_done:
+                sp_df = pd.DataFrame(v_done)[
+                    ["subproduct", "shelf_life", "saturation_pct", "clash_status", "extra_profit_vs_raw"]
+                ].rename(
+                    columns={
+                        "subproduct": "Sub-Product",
+                        "shelf_life": "Shelf Life",
+                        "saturation_pct": "Regional Used (%)",
+                        "clash_status": "Clash Status",
+                        "extra_profit_vs_raw": "Extra Gain vs Raw (₹)",
+                    }
+                )
+                st.dataframe(sp_df, hide_index=True, use_container_width=True)
+                for sp in v_done:
+                    st.caption(f"• **{sp['subproduct']}**: {sp['notes']}")
+
+                if v_best:
+                    yr = v_best.get("yield_range_quintals") or {}
+                    default_q = float(yr.get("expected") or 50.0)
+                    chosen_sp = st.selectbox(
+                        f"Reserve post-harvest pathway for {v_best['crop_name']} (prevents local clash)",
+                        [sp["subproduct"] for sp in v_done],
+                        key=f"reserve_sp_{section_key}",
+                    )
+                    if st.button("Lock sub-product in regional ledger", key=f"lock_sp_btn_{section_key}"):
+                        res_sp = commit_subproduct_plan(
+                            region, v_best["crop_name"], chosen_sp, default_q, state=state_name
+                        )
+                        st.success(
+                            f"Reserved {default_q:.0f} q for **{res_sp['subproduct']}** in {region} "
+                            f"(now {res_sp['saturation_pct']}% of regional capacity)."
+                        )
+                        st.rerun()
+            else:
+                st.caption("Select a crop to view post-harvest value-addition options.")
+
+    with c_d:
+        with st.container(border=True):
+            st.markdown("#### 4. Other Suggestions & Risk Hedges")
+            if v_tips:
+                for tip in v_tips:
+                    st.info(tip)
+            else:
+                st.caption("Conditions look balanced for your current plan.")
+
+
 # ---------- Overview ----------
 if page == "Overview":
     header(
         "FARMER WORKSPACE / OVERVIEW",
         f"Welcome back, {user['name'].split()[0]}.",
-        "Live weather, regional mandi saturation, crop fit scores and profit simulations — together in one place.",
+        "Live weather & soil moisture, mandi saturation, crop fit scores and profit simulations — in one place.",
     )
     if weather:
         flags_txt = ", ".join(weather.get("climate_flags") or []) or "No weather alerts"
+        ground_txt = ""
+        if weather.get("soil_moisture_top_pct") is not None:
+            ground_txt = f" · Soil moisture {weather['soil_moisture_top_pct']}% · ET₀ {weather.get('et0_mm_day', '—')} mm/d"
         st.caption(
             f"LIVE WEATHER ({region}) · Avg temp {weather.get('avg_temp_c', '—')}°C · "
-            f"7-day max {weather.get('max_temp_7d_c', '—')}°C · Forecast rain {weather.get('forecast_rain_mm', '—')} mm · {flags_txt}"
+            f"7-day max {weather.get('max_temp_7d_c', '—')}°C · Forecast rain {weather.get('forecast_rain_mm', '—')} mm{ground_txt} · {flags_txt}"
         )
 
     a, b, c = st.columns(3)
@@ -825,6 +981,8 @@ if page == "Overview":
         soil_ph = (analysis.get("soil_profile") or {}).get("ph") or active.get("soil_ph")
         st.metric("Soil pH", f"{float(soil_ph):.1f}" if soil_ph is not None else "Not supplied")
 
+    render_final_verdict("overview")
+
     section("Your farm at a glance", "Plot location and live Step 3 ranked shortlist")
     left, right = st.columns([1.2, 1])
     with left:
@@ -838,7 +996,7 @@ if page == "Overview":
             )
             fig.update_layout(mapbox_style="open-street-map", margin=dict(l=0, r=0, t=0, b=0))
             st.plotly_chart(fig, use_container_width=True)
-            st.caption("Map pin uses plot coordinates. Fit scores are relative prototype rankings from synthetic agronomic profiles.")
+            st.caption("Map pin uses plot coordinates. Fit scores combine live weather/soil signals with agronomic profiles.")
         else:
             st.info("Coordinates have not been supplied for this plot.")
     with right:
@@ -866,20 +1024,21 @@ if page == "Overview":
             st.info("No crops fit the current budget and area. Increase budget or reduce acreage in Crop Planning.")
 
     section("Planning snapshot")
-    df = crop_df()
+    df = crop_df(include_unranked=False)
     if not df.empty:
         chart_df = df.head(8).copy()
+        rotate_snap = len(chart_df) > 5
         c1, c2 = st.columns(2)
         with c1:
             fig_fit = px.bar(chart_df, x="Crop", y="Fit score (%)", color="Crop", text="Fit score (%)")
-            fig_fit.update_traces(texttemplate="%{text:.0f}%", textposition="outside", textfont_color="#111111")
-            st.plotly_chart(fig_style(fig_fit, 320), use_container_width=True)
+            fig_fit.update_traces(texttemplate="%{text:.0f}%", textposition="outside", textfont_color="#111111", cliponaxis=False)
+            st.plotly_chart(fig_style(fig_fit, 390, rotate_labels=rotate_snap), use_container_width=True)
         with c2:
             y_col = "Est. profit (₹)" if ranked_crops else "Estimated cost (₹)"
             chart_df["MoneyLabel"] = chart_df[y_col].apply(_fmt_inr_compact)
             fig_money = px.bar(chart_df, x="Crop", y=y_col, color="Crop", text="MoneyLabel")
-            fig_money.update_traces(textposition="outside", textfont_color="#111111")
-            st.plotly_chart(fig_style(fig_money, 320), use_container_width=True)
+            fig_money.update_traces(textposition="outside", textfont_color="#111111", cliponaxis=False)
+            st.plotly_chart(fig_style(fig_money, 390, rotate_labels=rotate_snap), use_container_width=True)
     else:
         st.info("No candidate crops to chart for the current budget and acreage.")
 
@@ -1033,11 +1192,10 @@ elif page == "Recommendations":
         "Ranked crop recommendations",
         "Live Step 1–2 fit scores combined with Step 3 regional saturation, profit & Agnes AI explanations.",
     )
-    st.caption(
-        "Relative prototype fit scores trained on synthetic agronomic profiles, ranked by expected profit, saturation penalty and real risk flags."
-    )
+    render_final_verdict("recommendations")
+
     col1, col2 = st.columns([2, 1])
-    query = col1.text_input("Search crops", placeholder="Search by crop name")
+    query = col1.text_input("Search crops", placeholder="Search by crop name (e.g., Palak, Coriander, Onion)")
     min_score = col2.slider("Minimum relative fit (%)", 0, 100, 0)
     visible = [
         c
@@ -1099,12 +1257,13 @@ elif page == "Recommendations":
                     m3.metric("Saturation", sat_disp)
 
                     sat_status = str(crop.get("saturation_status") or "n/a").lower()
+                    bundle_txt = f" (~₹{crop['bundle_price_inr']:.0f}/bundle)" if crop.get("bundle_price_inr") else ""
                     st.caption(
                         f"Status: {sat_status} · "
+                        f"Mandi: ₹{float(crop.get('live_price_per_quintal_inr') or 0):,.0f}/q{bundle_txt} [{crop.get('price_source', 'live')}] · "
                         f"Est. cost: ₹{float(crop.get('estimated_cost_inr', 0)):,.0f} · "
                         f"Yield: {yield_disp} · "
-                        f"Planted: {pop_disp} · "
-                        f"Risk flags: {', '.join(crop.get('risk_flags', [])) or 'None'}"
+                        f"Planted: {pop_disp}"
                     )
                     if crop.get("why_ranked"):
                         st.caption(crop["why_ranked"])
@@ -1138,17 +1297,28 @@ elif page == "Crop Comparison":
         "Crop comparison studio",
         "Compare live fit scores, expected profit, saturation and oversupply stress scenarios.",
     )
-    df = crop_df()
+    show_unranked = st.checkbox("Include unranked / over-budget crops", value=False)
+    df = crop_df(include_unranked=show_unranked)
     if not df.empty:
         all_names = df["Crop"].tolist()
-        selected_crops = st.multiselect("Crops to compare", all_names, default=all_names)
+        ranked_names = [c["crop_name"] for c in ranked_crops if c.get("crop_name") in all_names]
+        default_names = (ranked_names or all_names)[:8]
+
+        selected_crops = st.multiselect(
+            "Crops to compare (keep ≤ 10 for readable labels)",
+            all_names,
+            default=default_names,
+        )
         metric = st.selectbox(
             "Chart metric",
-            ["Est. profit (₹)", "Fit score (%)", "Estimated cost (₹)", "Saturation (%)", "Expected yield (quintals)"],
+            ["Est. profit (₹)", "Fit score (%)", "Live Price (₹/q)", "Estimated cost (₹)", "Saturation (%)", "Expected yield (quintals)"],
         )
         if selected_crops:
-            comp = df[df["Crop"].isin(selected_crops)]
-            st.plotly_chart(fig_style(px.bar(comp, x="Crop", y=metric, color="Crop", text_auto=True), 380), use_container_width=True)
+            comp = df[df["Crop"].isin(selected_crops)].copy()
+            rotate = len(selected_crops) > 6
+            fig = px.bar(comp, x="Crop", y=metric, color="Crop", text_auto=True)
+            fig.update_traces(textposition="outside", textfont_color="#111111", cliponaxis=False)
+            st.plotly_chart(fig_style(fig, height=440 if rotate else 390, rotate_labels=rotate), use_container_width=True)
             st.dataframe(comp, hide_index=True, use_container_width=True)
         else:
             st.info("Select at least one crop above to view comparison charts and metrics.")
@@ -1190,6 +1360,7 @@ elif page == "Regional Insights":
             "plot_id": analysis.get("plot_id"),
             "region": region,
             "constraints": analysis.get("constraints") or {},
+            "step3_ranked_crops": ranked_crops,
             "step2_payload": analysis.get("step2_payload") or {},
         }
         sim = _simulate_cached(state_sig, sim_crop_name, json.dumps(light_analysis, default=str, sort_keys=True))
@@ -1205,7 +1376,7 @@ elif page == "Regional Insights":
                         markers=True,
                         title=f"Projected profit vs. extra regional acres ({sim_crop_name})",
                     ),
-                    320,
+                    340,
                 ),
                 use_container_width=True,
             )
@@ -1221,42 +1392,61 @@ elif page == "Agnes AI":
     header(
         "AGNES AI",
         "Understand the trade-offs",
-        "Ask questions about your live ranked crops, budget, weather risks and regional saturation.",
+        "Ask questions about your live ranked crops, sub-products, budget, weather risks and regional saturation.",
     )
 
     def answer_agnes_question(user_q: str) -> str:
         q = user_q.lower()
         crop = next((c for c in crops if c["crop_name"].lower() in q), None)
         if crop:
-            e = get_crop_explanation(crop)
-            return (
-                f"### {e['title']}\n\n**Key reasoning**\n"
-                + "\n".join(f"- {x}" for x in e["positives"])
-                + ("\n\n**Watch-outs**\n" + "\n".join(f"- {x}" for x in e["cautions"]) if e["cautions"] else "")
-                + f"\n\n_{e['disclaimer']}_"
+            light_analysis = {
+                "plot_id": analysis.get("plot_id"),
+                "region": region,
+                "constraints": analysis.get("constraints") or {},
+                "step3_ranked_crops": ranked_crops,
+                "step2_payload": analysis.get("step2_payload") or {},
+            }
+            sim = _simulate_cached(
+                state_sig,
+                crop["crop_name"],
+                json.dumps(light_analysis, default=str, sort_keys=True),
             )
+            return build_agnes_full_playbook(
+                crop, plan, region, state=state_name, weather=weather, simulation=sim
+            )
+
+        if any(k in q for k in ["sub-product", "subproduct", "process", "value", "after harvest", "what can be done"]):
+            target = ranked_crops[0] if ranked_crops else (crops[0] if crops else None)
+            if target:
+                return build_agnes_full_playbook(target, plan, region, state=state_name, weather=weather)
+
         if any(k in q for k in ["budget", "cost", "afford"]):
             if not crops:
                 return f"Your budget is **₹{plan['budget']:,.0f}** across **{plan['area']:g} acres**, which is currently too tight for candidate crop costs."
             return f"Your budget is **₹{plan['budget']:,.0f}**. Candidate costs: " + "; ".join(
-                f"{c['crop_name']}: ₹{float(c.get('estimated_cost_inr', 0)):,.0f}" for c in crops
+                f"{c['crop_name']}: ₹{float(c.get('estimated_cost_inr', 0)):,.0f}" for c in crops[:8]
             )
-        if "weather" in q or "rain" in q or "temp" in q:
+
+        if "weather" in q or "rain" in q or "temp" in q or "soil" in q:
             return (
-                f"Live weather for **{region}**: avg temp **{weather.get('avg_temp_c', '—')}°C**, "
-                f"7-day max **{weather.get('max_temp_7d_c', '—')}°C**, forecast rain **{weather.get('forecast_rain_mm', '—')} mm**. "
+                f"Live weather & ground signals for **{region}**: avg temp **{weather.get('avg_temp_c', '—')}°C**, "
+                f"7-day max **{weather.get('max_temp_7d_c', '—')}°C**, forecast rain **{weather.get('forecast_rain_mm', '—')} mm**, "
+                f"topsoil moisture **{weather.get('soil_moisture_top_pct', '—')}%**, ET₀ **{weather.get('et0_mm_day', '—')} mm/day**. "
                 f"Flags: {', '.join(weather.get('climate_flags') or []) or 'None'}."
             )
+
         if ranked_crops:
             top = ranked_crops[0]
             top_crop_obj = next((c for c in crops if c["crop_name"].lower() == top["crop_name"].lower()), top)
-            e = get_crop_explanation(top_crop_obj)
-            summary_lines = "\n".join(f"- **#{r['rank']} {r['crop_name']}**: {r['why_ranked']}" for r in ranked_crops)
-            return (
-                f"### Top Recommendation: {top['crop_name']}\n\n"
-                f"{e['positives'][0] if e.get('positives') else top['why_ranked']}\n\n"
-                f"**Full Ranked Shortlist**\n{summary_lines}"
+            playbook = build_agnes_full_playbook(top_crop_obj, plan, region, state=state_name, weather=weather)
+            other_opts = "\n".join(
+                f"- **#{r['rank']} {r['crop_name']}** (Est. profit {_fmt_inr_compact(r.get('expected_return_or_profit'))})"
+                for r in ranked_crops[1:4]
             )
+            if other_opts:
+                return f"{playbook}\n\n#### Other Viable Alternatives\n{other_opts}"
+            return playbook
+
         return "No crops fit within your current budget. Try increasing your budget in **Crop Planning**."
 
     if st.session_state.agnes_messages and st.session_state.agnes_messages[-1].get("role") == "user":
@@ -1268,13 +1458,13 @@ elif page == "Agnes AI":
         if not st.session_state.agnes_messages:
             st.markdown(
                 "<div class='panel'><div class='panel-title'>Hello! I'm Agnes.</div>"
-                "<p class='muted'>Ask me what crop you should grow, why a crop ranked #1, or how weather and budget affect your plot.</p></div>",
+                "<p class='muted'>Ask me what crop you should grow, what sub-products to make after harvest, or how weather and budget affect your plot.</p></div>",
                 unsafe_allow_html=True,
             )
         for msg in st.session_state.agnes_messages:
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
-        prompt = st.chat_input("Ask Agnes about crops, profit, saturation, weather or budget…")
+        prompt = st.chat_input("Ask Agnes about crops, sub-products, profit, saturation, weather or budget…")
         if prompt:
             st.session_state.agnes_messages.append({"role": "user", "content": prompt})
             st.session_state.agnes_messages.append({"role": "assistant", "content": answer_agnes_question(prompt)})
@@ -1283,19 +1473,20 @@ elif page == "Agnes AI":
         st.markdown("**Try asking**")
         sample_prompts = [
             "What crop should I grow?",
+            "What can be done after harvest?",
             "Why did the top crop rank #1?",
-            "How does live weather affect my plot?",
+            "How does live weather and soil moisture affect my plot?",
             "Is my budget enough?",
         ]
         if crops:
             sample_prompts.append(f"Explain {crops[0]['crop_name']}")
-        for p in sample_prompts:
-            if st.button(p, use_container_width=True):
+        for idx_p, p in enumerate(sample_prompts):
+            if st.button(p, key=f"agnes_prompt_{idx_p}", use_container_width=True):
                 st.session_state.agnes_messages.append({"role": "user", "content": p})
                 st.session_state.agnes_messages.append({"role": "assistant", "content": answer_agnes_question(p)})
                 st.session_state.active_page = "Agnes AI"
                 st.rerun()
-        if st.button("Clear conversation", use_container_width=True):
+        if st.button("Clear conversation", key="agnes_clear_btn", use_container_width=True):
             st.session_state.agnes_messages = []
             st.rerun()
 
@@ -1308,7 +1499,7 @@ elif page == "Decision History":
         "Approve a crop to update the regional ledger or log a local decision note.",
     )
     with st.form("decision_form"):
-        crop_options = [c["crop_name"] for c in crops] or ["French Beans", "Tomato", "Onion"]
+        crop_options = [c["crop_name"] for c in crops] or ["Palak (Spinach)", "Coriander (Leaves)", "Onion", "Tomato"]
         crop_name = st.selectbox("Crop under consideration", crop_options)
         decision = st.radio("Your decision", ["Approved", "Rejected", "Needs review"], horizontal=True)
         note = st.text_area("Decision note (optional)", placeholder="Why are you making this decision? Add field observations.")
@@ -1369,10 +1560,10 @@ elif page == "Settings":
 else:
     header("ABOUT AGROTRACE", "Agriculture decisions, made clearer", "A farmer-first regional crop and supply co-pilot.")
     for title, body in [
-        ("01 · Plot intelligence & live weather", "Combines plot coordinates and soil profile with live Open-Meteo 7-day weather signals."),
-        ("02 · Prototype agronomic fit model", "Scores crops using a prototype fit model trained on synthetic agronomic profiles generated from crop_profiles.json."),
-        ("03 · Regional supply ledger", "Tracks regional planted acreage vs. mandi capacity in SQLite, penalizes oversaturated crops, and runs what-if price stress tests."),
-        ("04 · Agnes AI explanations", "Explains ranked recommendations, break-even prices, and weather/market risks in plain language."),
+        ("01 · Plot intelligence & live weather", "Combines plot coordinates and soil profile with live Open-Meteo 7-day weather, topsoil moisture, and FAO ET₀ signals."),
+        ("02 · Agronomic fit & leafy catalog", "Scores vegetables, spices, and leafy greens (Palak, Methi, Coriander, Amaranth) against season, water, soil pH, and temperature."),
+        ("03 · Regional supply & sub-product ledgers", "Tracks regional planted acreage and post-harvest sub-product capacity in SQLite with optional Supabase sync, penalizing crowded channels."),
+        ("04 · Agnes AI explanations", "Explains ranked recommendations, break-even prices, sub-product clash checks, and weather/market risks in plain language."),
         ("05 · Farmer-in-the-loop approval", "Approving a crop records the farmer's decision and updates regional planted acreage live."),
     ]:
         with st.container(border=True):

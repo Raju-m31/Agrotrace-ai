@@ -109,3 +109,63 @@ def explain_crop(
 
 def explain_recommendations(crops: list[dict[str, Any]], context: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"crop_name": c.get("crop_name", "Crop"), **explain_crop(c, context)} for c in crops]
+
+
+from backend.value_addition import get_subproduct_recommendations
+
+
+def build_agnes_full_playbook(
+    crop: dict,
+    plan: dict,
+    region: str,
+    state: str | None = None,
+    weather: dict | None = None,
+    simulation: dict | None = None,
+) -> str:
+    crop_name = str(crop.get("crop_name") or "this crop")
+    area = float(plan.get("area") or 1.0)
+    budget = float(plan.get("budget") or 0.0)
+    season = str(plan.get("season") or "current")
+    water = str(plan.get("water") or "medium")
+
+    fit_pct = float(crop.get("fit_score") or 0.0) * 100.0
+    est_cost = float(crop.get("estimated_cost_inr") or 0.0)
+    raw_profit = crop.get("expected_return_or_profit")
+    sat_pct = crop.get("saturation_pct")
+
+    yr = crop.get("yield_range_quintals") or {}
+    exp_q = yr.get("expected") or crop.get("expected_quintals")
+    yield_txt = f"~{float(exp_q):.1f} quintals" if exp_q is not None else "expected yield"
+
+    subproducts = get_subproduct_recommendations(crop, region, state=state)
+
+    lines = [
+        f"### Farm-to-Market Playbook: **{crop_name}** ({region})",
+        "",
+        "**1. Grow Fit**",
+        f"- **{fit_pct:.0f}%** fit for **{area:g} acres** ({season}, {water} water) · Est. cost **₹{est_cost:,.0f}** vs. budget **₹{budget:,.0f}**.",
+        f"- Regional sowing saturation: **{f'{float(sat_pct):.1f}%' if sat_pct is not None else 'Low / Open'}** · Expected output: {yield_txt}.",
+        "",
+        "**2. Option A — Sell Fresh to Mandi**",
+    ]
+    if raw_profit is not None:
+        lines.append(f"- Estimated net profit: **₹{float(raw_profit):,.0f}**.")
+    if simulation and simulation.get("break_even_price"):
+        lines.append(f"- Break-even floor: **₹{simulation['break_even_price']}/quintal**.")
+
+    lines.append("")
+    lines.append("**3. Option B — Sub-Products (Regional Clash-Checked)**")
+    for i, sp in enumerate(subproducts, start=1):
+        gain = float(sp["extra_profit_vs_raw"])
+        gain_txt = f"+₹{gain:,.0f} vs. raw" if gain >= 0 else f"-₹{abs(gain):,.0f} vs. raw"
+        lines.append(
+            f"{i}. **{sp['subproduct']}** — **{sp['clash_status']}** ({sp['saturation_pct']:.0f}% used) · "
+            f"Shelf life: {sp['shelf_life']} · Est. profit: **₹{float(sp['est_value_added_profit']):,.0f}** ({gain_txt})"
+        )
+
+    lines.extend([
+        "",
+        "**4. Action Move**",
+        "- Sell graded fresh lots while above break-even; reserve open sub-product slots via FPO/cluster pooling if arrivals spike.",
+    ])
+    return "\n".join(lines)

@@ -1,445 +1,567 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
-import os
-import re
-import time
+import inspect
+import json
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from backend.step1_2_engine import run_step1_2, score_crops_step2
-from backend.step3_ledger import DB, on_approve, rank_crops, simulate
+from backend.live_market import fetch_live_mandi_price
+from backend.real_yield_model import predict_yield_t_ha
+from backend.soil_weather import fetch_open_meteo_ground_signals
+from backend.step3_ledger import (
+    DB,
+    get_crop_saturation,
+    on_approve,
+    rank_candidates_step3,
+    simulate_oversupply_scenarios,
+)
 
-_NON_CROP_TERMS = {
-    "ox",
-    "bull",
-    "cattle",
-    "cow",
-    "buffalo",
-    "goat",
-    "sheep",
-    "poultry",
-    "chicken",
-    "hen",
-    "pig",
-    "swine",
-    "camel",
-    "horse",
-    "mule",
-    "donkey",
-    "milk",
-    "egg",
-    "eggs",
-    "wool",
-    "hide",
-    "hides",
-    "fish",
-    "livestock",
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "data"
+HA_TO_ACRE = 2.47105
+TONNES_PER_HA_TO_Q_PER_ACRE = 10.0 / HA_TO_ACRE  # 1 t/ha == 10 q/ha
+
+STATE_BY_REGION: Dict[str, str] = {
+    "hassan": "Karnataka",
+    "chitradurga": "Karnataka",
+    "davangere": "Karnataka",
+    "bengaluru": "Karnataka",
+    "bangalore": "Karnataka",
+    "mysuru": "Karnataka",
+    "belagavi": "Karnataka",
+    "hubballi": "Karnataka",
+    "kolar": "Karnataka",
+    "mandya": "Karnataka",
+    "tumakuru": "Karnataka",
+    "shivamogga": "Karnataka",
+    "pune": "Maharashtra",
+    "nashik": "Maharashtra",
+    "nagpur": "Maharashtra",
+    "lucknow": "Uttar Pradesh",
+    "ludhiana": "Punjab",
+    "indore": "Madhya Pradesh",
 }
 
-_ANALYSIS_CACHE: dict[str, tuple[float, Dict[str, Any]]] = {}
-_ANALYSIS_TTL_S = 900.0
-_ANALYSIS_MAX_ENTRIES = 128
+LEAFY_EXTRA_PROFILES: List[Dict[str, Any]] = [
+    {
+        "crop_name": "Palak (Spinach)",
+        "category": "Leafy Vegetable",
+        "min_ph": 6.0,
+        "max_ph": 7.5,
+        "ideal_nitrogen": 180,
+        "ideal_temp_c": 22.0,
+        "ideal_rain_mm": 25.0,
+        "water_need": "medium",
+        "seasons": ["Rabi", "Kharif", "Summer"],
+        "base_yield_quintals_per_acre": 55.0,
+        "base_cost_inr_per_acre": 7500,
+        "perishability": "high",
+        "duration_days": 35,
+    },
+    {
+        "crop_name": "Methi (Fenugreek Leaves)",
+        "category": "Leafy Vegetable",
+        "min_ph": 6.0,
+        "max_ph": 7.5,
+        "ideal_nitrogen": 140,
+        "ideal_temp_c": 21.0,
+        "ideal_rain_mm": 18.0,
+        "water_need": "low",
+        "seasons": ["Rabi", "Summer"],
+        "base_yield_quintals_per_acre": 42.0,
+        "base_cost_inr_per_acre": 6800,
+        "perishability": "high",
+        "duration_days": 30,
+    },
+    {
+        "crop_name": "Coriander (Leaves)",
+        "category": "Leafy Vegetable",
+        "min_ph": 6.2,
+        "max_ph": 7.6,
+        "ideal_nitrogen": 150,
+        "ideal_temp_c": 22.5,
+        "ideal_rain_mm": 20.0,
+        "water_need": "low",
+        "seasons": ["Rabi", "Kharif", "Summer"],
+        "base_yield_quintals_per_acre": 38.0,
+        "base_cost_inr_per_acre": 7200,
+        "perishability": "high",
+        "duration_days": 40,
+    },
+    {
+        "crop_name": "Amaranth (Keerai)",
+        "category": "Leafy Vegetable",
+        "min_ph": 5.8,
+        "max_ph": 7.5,
+        "ideal_nitrogen": 165,
+        "ideal_temp_c": 27.0,
+        "ideal_rain_mm": 30.0,
+        "water_need": "medium",
+        "seasons": ["Rabi", "Kharif", "Summer"],
+        "base_yield_quintals_per_acre": 60.0,
+        "base_cost_inr_per_acre": 6500,
+        "perishability": "high",
+        "duration_days": 30,
+    },
+]
 
 
-def _is_valid_crop_name(name: str | None) -> bool:
-    cleaned = re.sub(r"\s+", " ", (name or "").strip().lower())
-    if not cleaned:
-        return False
-    tokens = set(re.findall(r"[a-z]+", cleaned))
-    if cleaned in _NON_CROP_TERMS or (tokens & _NON_CROP_TERMS):
-        return False
-    return True
+def _load_json(name: str, default: Any) -> Any:
+    path = DATA / name
+    if not path.exists():
+        return default
+    with path.open(encoding="utf-8") as f:
+        return json.load(f)
 
 
-def _norm_key(val: str | None) -> str:
-    return "".join(ch for ch in (val or "").strip().lower() if ch.isalnum())
+def resolve_state_for_region(region: str, explicit_state: str | None = None) -> str:
+    if explicit_state and explicit_state.strip():
+        return explicit_state.strip()
+    key = (region or "").strip().lower()
+    for r_key, st_name in STATE_BY_REGION.items():
+        if r_key in key:
+            return st_name
+    return "Karnataka"
 
 
-def _extract_fit_pct(row: Dict[str, Any]) -> float:
-    for key in ("fit_score", "agronomic_fit", "suitability_score", "fit"):
-        val = row.get(key)
-        if val is not None:
-            fval = float(val)
-            if fval > 0.0:
-                return round(fval * 100.0 if fval <= 1.0 else min(100.0, fval), 1)
-    for key in ("overall_score_pct", "fit_score_pct", "suitability_pct", "fit_pct"):
-        val = row.get(key)
-        if val is not None:
-            fval = float(val)
-            if fval > 0.0:
-                return round(min(100.0, fval), 1)
-    return 0.0
+def _fetch_live_weather_7d(lat: float, lon: float) -> Dict[str, Any]:
+    params = urllib.parse.urlencode(
+        {
+            "latitude": lat,
+            "longitude": lon,
+            "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum",
+            "forecast_days": "7",
+            "timezone": "auto",
+        }
+    )
+    url = f"https://api.open-meteo.com/v1/forecast?{params}"
+    req = urllib.request.Request(url, headers={"User-Agent": "AgroTraceAI/1.0"})
+    with urllib.request.urlopen(req, timeout=6) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+
+    daily = payload.get("daily") or {}
+    tmax = [float(v) for v in (daily.get("temperature_2m_max") or []) if v is not None]
+    tmin = [float(v) for v in (daily.get("temperature_2m_min") or []) if v is not None]
+    rain = [float(v) for v in (daily.get("precipitation_sum") or []) if v is not None]
+
+    avg_temp = (
+        round(((sum(tmax) / max(len(tmax), 1)) + (sum(tmin) / max(len(tmin), 1))) / 2.0, 1)
+        if tmax and tmin
+        else 25.0
+    )
+    max_7d = round(max(tmax), 1) if tmax else 31.0
+    rain_7d = round(sum(rain), 1) if rain else 12.0
+
+    flags: List[str] = []
+    if max_7d >= 36.0:
+        flags.append("heat_stress_watch")
+    if rain_7d >= 60.0:
+        flags.append("heavy_rain_drainage")
+    elif rain_7d <= 2.0:
+        flags.append("dry_spell_irrigation")
+
+    return {
+        "avg_temp_c": avg_temp,
+        "max_temp_7d_c": max_7d,
+        "forecast_rain_mm": rain_7d,
+        "climate_flags": flags,
+        "source": "open-meteo_live",
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
-def _scrub_stale_zero_fit_text(text: str | None, fit_pct: float) -> str:
-    txt = str(text or "")
-    if fit_pct > 0.0 and "fit=0%" in txt:
-        return re.sub(r"fit=0(?:\.0)?%", f"fit={fit_pct:.0f}%", txt)
-    return txt
-
-
-def _persist_step1_telemetry(place_query: str, step1: Dict[str, Any]) -> None:
-    """Best-effort Step 1 persistence; never blocks scoring or ledger reads."""
-    mandi_prices = step1.get("mandi_prices") or {}
-    if not mandi_prices:
-        return
-
-    try:
-        from backend.supabase_store import (
-            get_supabase_client,
-            log_step1_run,
-            register_discovered_crops,
-            upsert_mandi_cache,
-        )
-
-        sb = get_supabase_client()
-        if sb is None:
-            return
-
-        loc = step1.get("location") or {}
-        state = str(loc.get("state") or step1.get("state") or "Karnataka")
-
-        try:
-            register_discovered_crops(sb, mandi_prices)
-        except Exception:
-            pass
-        try:
-            upsert_mandi_cache(sb, state, mandi_prices)
-        except Exception:
-            pass
-        try:
-            log_step1_run(sb, place_query, step1)
-        except Exception:
-            pass
-    except Exception:
-        return
-
-
-def _load_mandi_cache_fallback(state: str) -> Dict[str, Dict[str, Any]]:
-    """Load cached mandi rows from mandi_price_cache when live APMC is empty."""
-    try:
-        from backend.supabase_store import get_supabase_client
-
-        sb = get_supabase_client()
-        if sb is None:
-            return {}
-
-        resp = (
-            sb.table("mandi_price_cache")
-            .select("commodity,market,arrival_date,modal_price_inr,source_status")
-            .eq("state", state)
-            .execute()
-        )
-        rows = resp.data or []
-        cached: Dict[str, Dict[str, Any]] = {}
-        for row in rows:
-            commodity = str(row.get("commodity") or "").strip()
-            price = row.get("modal_price_inr")
-            if not commodity or price is None or not _is_valid_crop_name(commodity):
-                continue
-            cached[commodity] = {
-                "modal_price_inr": float(price),
-                "market": row.get("market") or f"{state} Cache",
-                "arrival_date": row.get("arrival_date"),
-                "status": "cached_fallback",
-            }
-        return cached
-    except Exception:
-        return {}
-
-
-def _enrich_crops_with_real_yield_and_economics(
-    crops: list[Dict[str, Any]],
-    state_name: str,
-    district_name: str,
+def _score_crop_agronomic_fit(
+    profile: Dict[str, Any],
     season: str,
-    area_acres: float,
-    cost_per_acre_default: float = 12000.0,
-) -> list[Dict[str, Any]]:
-    try:
-        from backend.real_yield_model import predict_yield_t_ha
-    except Exception:
-        predict_yield_t_ha = None
+    water: str,
+    soil_ph: float | None,
+    nitrogen: float | None,
+    avg_temp: float,
+    rain_mm: float,
+) -> tuple[float, List[str]]:
+    score = 0.55
+    flags: List[str] = []
 
-    safe_area = max(float(area_acres or 1.0), 0.1)
-    enriched: list[Dict[str, Any]] = []
+    seasons = [str(s).lower() for s in (profile.get("seasons") or ["kharif", "rabi", "summer"])]
+    if season.lower() in seasons:
+        score += 0.14
+    else:
+        score -= 0.25
+        flags.append("off_season")
 
-    for item in crops:
-        crop_name = str(item.get("crop_name") or "").strip()
-        if not _is_valid_crop_name(crop_name):
+    water_req = str(profile.get("water_need") or profile.get("water_requirement") or "medium").lower()
+    water_rank = {"low": 1, "medium": 2, "high": 3}
+    avail_r = water_rank.get(water.lower(), 2)
+    req_r = water_rank.get(water_req, 2)
+    if avail_r == req_r:
+        score += 0.10
+    elif avail_r > req_r:
+        score += 0.05
+    else:
+        score -= 0.18 * (req_r - avail_r)
+        flags.append("water_deficit_risk")
+
+    min_ph = profile.get("min_ph")
+    max_ph = profile.get("max_ph")
+    if soil_ph is not None and min_ph is not None and max_ph is not None:
+        lo, hi = float(min_ph), float(max_ph)
+        if lo <= float(soil_ph) <= hi:
+            mid_ph = (lo + hi) / 2.0
+            half_span = max((hi - lo) / 2.0, 0.2)
+            score += round(0.06 * (1.0 - min(1.0, abs(float(soil_ph) - mid_ph) / half_span)), 3)
+        else:
+            score -= 0.15
+            flags.append("soil_ph_outside_ideal")
+
+    ideal_t = profile.get("ideal_temp_c")
+    if ideal_t is not None:
+        t_diff = abs(avg_temp - float(ideal_t))
+        if t_diff <= 2.5:
+            score += 0.08
+        elif t_diff <= 5.5:
+            score += 0.03
+        else:
+            score -= min(0.18, 0.025 * (t_diff - 5.0))
+            flags.append("temp_suboptimal")
+
+    ideal_r = profile.get("ideal_rain_mm")
+    if ideal_r is not None:
+        r_diff = abs(rain_mm - float(ideal_r))
+        if r_diff <= 15.0:
+            score += 0.04
+        elif r_diff > 45.0:
+            score -= 0.06
+
+    ideal_n = profile.get("ideal_nitrogen")
+    if nitrogen is not None and ideal_n is not None and float(ideal_n) > 0:
+        n_ratio = float(nitrogen) / float(ideal_n)
+        if 0.75 <= n_ratio <= 1.30:
+            score += 0.04
+        elif n_ratio < 0.60:
+            score -= 0.06
+            flags.append("low_soil_nitrogen")
+
+    return round(max(0.12, min(0.97, score)), 3), flags
+
+
+def run_step1_2(plot_input: Dict[str, Any], force_refresh: bool = False, db: str | Path = DB) -> Dict[str, Any]:
+    region = str(plot_input.get("region") or plot_input.get("place_name") or "Hassan").strip()
+    state = resolve_state_for_region(region, plot_input.get("state"))
+    region_code = str(plot_input.get("region_code") or f"IN-{state[:4].upper()}-{region}")
+    area = float(plot_input.get("area_acres") or 2.0)
+    budget = float(plot_input.get("budget_inr") or 50000.0)
+    water = str(plot_input.get("water_availability") or "medium").lower()
+    season = str(plot_input.get("season") or "Rabi")
+
+    presets = _load_json("plots_and_soil_presets.json", [])
+    preset = next(
+        (
+            p
+            for p in presets
+            if p.get("plot_id") == plot_input.get("plot_id")
+            or str(p.get("region", "")).lower() == region.lower()
+        ),
+        presets[0] if presets else {},
+    )
+
+    lat = plot_input.get("lat") if plot_input.get("lat") is not None else preset.get("lat")
+    lon = plot_input.get("lon") if plot_input.get("lon") is not None else preset.get("lon")
+
+    soil_idx = preset.get("regional_soil_index") or {}
+    soil_ph = plot_input.get("soil_ph") if plot_input.get("soil_ph") is not None else soil_idx.get("ph")
+    nitrogen = plot_input.get("nitrogen") if plot_input.get("nitrogen") is not None else soil_idx.get("nitrogen")
+    phosphorus = plot_input.get("phosphorus") if plot_input.get("phosphorus") is not None else soil_idx.get("phosphorus")
+    potassium = plot_input.get("potassium") if plot_input.get("potassium") is not None else soil_idx.get("potassium")
+
+    soil_profile = {
+        "ph": soil_ph,
+        "nitrogen": nitrogen,
+        "phosphorus": phosphorus,
+        "potassium": potassium,
+    }
+
+    weather: Dict[str, Any] = {
+        "avg_temp_c": 24.5,
+        "max_temp_7d_c": 30.2,
+        "forecast_rain_mm": 14.0,
+        "climate_flags": [],
+        "source": "fallback_climatology",
+    }
+    if lat is not None and lon is not None:
+        try:
+            weather = _fetch_live_weather_7d(float(lat), float(lon))
+        except Exception:
+            pass
+        try:
+            ground = fetch_open_meteo_ground_signals(float(lat), float(lon))
+            weather.update(ground)
+        except Exception:
+            pass
+
+    raw_profiles = _load_json("crop_profiles.json", [])
+    profiles = (
+        list(raw_profiles)
+        if isinstance(raw_profiles, list)
+        else [{"crop_name": k, **(v if isinstance(v, dict) else {})} for k, v in raw_profiles.items()]
+    )
+
+    existing_low = {str(p.get("crop_name") or "").lower() for p in profiles}
+    for lp in LEAFY_EXTRA_PROFILES:
+        if not any(lp["crop_name"].split("(")[0].strip().lower() in ex for ex in existing_low):
+            profiles.append(lp)
+
+    candidates: List[Dict[str, Any]] = []
+    mandi_prices: Dict[str, Dict[str, Any]] = {}
+    for prof in profiles:
+        cname = str(prof.get("crop_name") or "").strip()
+        if not cname:
             continue
 
-        row = dict(item)
-        fit_pct = _extract_fit_pct(row)
-        row["overall_score_pct"] = fit_pct
-        row["fit_score"] = round(fit_pct / 100.0, 4)
+        cost_per_acre = float(
+            prof.get("base_cost_inr_per_acre")
+            or prof.get("cost_per_acre_inr")
+            or 12000.0
+        )
+        est_cost = round(cost_per_acre * area, 2)
 
-        exp_q = row.get("expected_quintals")
-        if exp_q is None and predict_yield_t_ha is not None:
-            try:
-                t_ha = predict_yield_t_ha(state_name, district_name, crop_name, season)
-                if t_ha is not None and float(t_ha) > 0:
-                    q_per_acre = (float(t_ha) * 10.0) / 2.47105
-                    exp_q = round(q_per_acre * safe_area, 1)
-                    row["expected_quintals"] = exp_q
-                    row["yield_source"] = "xgboost_real_yield_v1"
-            except Exception:
-                pass
+        base_y = prof.get("base_yield_quintals_per_acre")
+        fallback_q_pa = float(base_y) if base_y is not None else 18.0
+        xgb_t_ha = predict_yield_t_ha(
+            state_name=state,
+            district_name=region,
+            crop_name=cname,
+            season=season,
+            fallback_yield_t_ha=fallback_q_pa / TONNES_PER_HA_TO_Q_PER_ACRE,
+        )
+        xgb_q_pa = xgb_t_ha * TONNES_PER_HA_TO_Q_PER_ACRE
+        blended_q_pa = (0.7 * xgb_q_pa + 0.3 * fallback_q_pa) if xgb_q_pa > 0 else fallback_q_pa
 
-        yr = row.get("yield_range_quintals")
-        if not isinstance(yr, dict) or yr.get("expected") is None:
-            if exp_q is not None:
-                val = float(exp_q)
-                row["yield_range_quintals"] = {
-                    "low": round(val * 0.8, 1),
-                    "expected": round(val, 1),
-                    "high": round(val * 1.2, 1),
-                }
+        y_low = round(blended_q_pa * 0.85 * area, 1)
+        y_high = round(blended_q_pa * 1.15 * area, 1)
+        y_exp = round(blended_q_pa * area, 1)
 
-        est_cost = row.get("estimated_cost_inr")
-        if est_cost is None or float(est_cost) <= 0:
-            be = row.get("break_even_per_quintal_inr")
-            if be is not None and exp_q is not None and float(be) > 0:
-                est_cost = round(float(be) * float(exp_q), 0)
-            else:
-                est_cost = round(cost_per_acre_default * safe_area, 0)
-        row["estimated_cost_inr"] = float(est_cost)
+        fit, flags = _score_crop_agronomic_fit(
+            prof,
+            season=season,
+            water=water,
+            soil_ph=float(soil_ph) if soil_ph is not None else None,
+            nitrogen=float(nitrogen) if nitrogen is not None else None,
+            avg_temp=float(weather["avg_temp_c"]),
+            rain_mm=float(weather["forecast_rain_mm"]),
+        )
+        if est_cost > budget:
+            flags.append("over_budget")
 
-        if row.get("expected_return_or_profit") is None:
-            price = row.get("live_price_per_quintal_inr")
-            if price is not None and exp_q is not None:
-                gross = float(price) * float(exp_q)
-                row["expected_return_or_profit"] = round(gross - float(est_cost))
+        price_info = fetch_live_mandi_price(cname, state=state, db=db, force_refresh=force_refresh)
+        sat_info = get_crop_saturation(region, cname, db=db)
 
-        enriched.append(row)
+        mandi_prices[cname] = {
+            "modal_price_inr": price_info["modal_price_inr_q"],
+            "market": price_info.get("market"),
+            "arrival_date": price_info.get("arrival_date"),
+            "status": price_info.get("source", "live"),
+        }
 
-    return enriched
+        candidates.append(
+            {
+                "crop_id": cname,
+                "crop_name": cname,
+                "category": prof.get("category", "Crop"),
+                "fit_score": fit,
+                "fit_model": "xgboost_real_yield_v1",
+                "estimated_cost_inr": est_cost,
+                "yield_range": [round(blended_q_pa * 0.85, 1), round(blended_q_pa * 1.15, 1)],
+                "yield_range_quintals": {"low": y_low, "expected": y_exp, "high": y_high},
+                "xgb_predicted_t_ha": round(xgb_t_ha, 3),
+                "risk_flags": flags,
+                "perishability": prof.get("perishability")
+                or ("high" if prof.get("category") in ("Horticulture", "Leafy Vegetable") else "low"),
+                "duration_days": prof.get("duration_days", 90),
+                "live_price_per_quintal_inr": price_info["modal_price_inr_q"],
+                "price_source": price_info["source"],
+                "price_arrival_date": price_info.get("arrival_date"),
+                "price_is_stale": price_info.get("is_stale", False),
+                "bundle_price_inr": price_info.get("bundle_price_inr"),
+                "saturation_pct": sat_info["saturation_pct"],
+                "saturation_status": sat_info["status"],
+                "current_acres": sat_info["planted"],
+                "max_acres": sat_info["capacity"],
+            }
+        )
+
+    constraints = {
+        "area_acres": area,
+        "budget_inr": budget,
+        "water_availability": water,
+        "season": season,
+    }
+    return {
+        "plot_id": plot_input.get("plot_id", "PLOT-01"),
+        "region": region,
+        "region_code": region_code,
+        "state": state,
+        "location": {"region": region, "region_code": region_code, "state": state},
+        "coordinates": {"lat": lat, "lon": lon},
+        "soil_profile": soil_profile,
+        "weather_climate": weather,
+        "constraints": constraints,
+        "mandi_prices": mandi_prices,
+        "crops": candidates,
+        "candidate_crops": candidates,
+        "ranked_crops": candidates,
+    }
 
 
-def _prune_analysis_cache(now: float) -> None:
-    expired = [k for k, (ts, _) in _ANALYSIS_CACHE.items() if (now - ts) >= _ANALYSIS_TTL_S]
-    for k in expired:
-        _ANALYSIS_CACHE.pop(k, None)
-    if len(_ANALYSIS_CACHE) >= _ANALYSIS_MAX_ENTRIES:
-        oldest = sorted(_ANALYSIS_CACHE.items(), key=lambda kv: kv[1][0])
-        for k, _ in oldest[: len(_ANALYSIS_CACHE) - _ANALYSIS_MAX_ENTRIES + 1]:
-            _ANALYSIS_CACHE.pop(k, None)
+def rank_crops(
+    payload: Dict[str, Any],
+    db: str | Path = DB,
+    top_n: int = 5,
+    use_live_supabase: bool = True,
+) -> List[Dict[str, Any]]:
+    _ = use_live_supabase
+    candidates = list(payload.get("crops") or payload.get("ranked_crops") or [])
+    constraints = payload.get("constraints") or {}
+    region = str(payload.get("region") or "Hassan")
+    state = str(payload.get("state") or resolve_state_for_region(region))
+    area = float(constraints.get("area_acres") or 1.0)
+    budget = float(constraints.get("budget_inr") or 0.0)
+    weather = payload.get("weather_climate") or {}
+
+    ranked = rank_candidates_step3(
+        candidates,
+        region=region,
+        area_acres=area,
+        budget_inr=budget,
+        state=state,
+        weather=weather,
+        db=db,
+    )
+    return ranked[:top_n] if top_n else ranked
+
+
+def _call_run_step1_2(
+    plot_input: Dict[str, Any],
+    force_refresh: bool = False,
+    db: str | Path = DB,
+) -> Dict[str, Any]:
+    kwargs: Dict[str, Any] = {}
+    try:
+        params = inspect.signature(run_step1_2).parameters
+        accepts_varkw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        if accepts_varkw or "force_refresh" in params:
+            kwargs["force_refresh"] = force_refresh
+        if accepts_varkw or "db" in params:
+            kwargs["db"] = db
+    except (TypeError, ValueError):
+        pass
+    return run_step1_2(plot_input, **kwargs)
 
 
 def analyze_plot(
     plot_input: Dict[str, Any],
-    db: str | Path = DB,
+    force_refresh: bool = False,
     top_n: int = 5,
     use_live_supabase: bool = True,
-) -> Dict[str, Any]:
-    """Run live Step 1-2 discovery/scoring, cache fallback/telemetry, and Step 3 rankings."""
-    place_query = str(
-        plot_input.get("place_name")
-        or plot_input.get("region")
-        or "Bengaluru Rural"
-    )
-
-    sync_sb = use_live_supabase and os.getenv("AGROTRACE_SYNC_SUPABASE") == "1"
-    soil = plot_input.get("soil_profile") or {}
-    cache_key = repr((
-        plot_input.get("plot_id"),
-        place_query,
-        plot_input.get("lat"),
-        plot_input.get("lon"),
-        plot_input.get("season"),
-        plot_input.get("water_availability"),
-        round(float(plot_input.get("area_acres") or 0), 2),
-        round(float(plot_input.get("budget_inr") or 0), 0),
-        soil.get("ph", plot_input.get("soil_ph")),
-        top_n,
-        sync_sb,
-    ))
-    now = time.monotonic()
-    cached_entry = _ANALYSIS_CACHE.get(cache_key)
-    if cached_entry and (now - cached_entry[0]) < _ANALYSIS_TTL_S:
-        return cached_entry[1]
-
-    step1 = run_step1_2(plot_input)
-    raw_mandi = dict(step1.get("mandi_prices") or {})
-    mandi_prices = {k: v for k, v in raw_mandi.items() if _is_valid_crop_name(k)}
-    used_cache_fallback = False
-
-    if not mandi_prices and sync_sb:
-        loc = step1.get("location") or {}
-        state = str(loc.get("state") or step1.get("state") or "Karnataka")
-        cached = _load_mandi_cache_fallback(state)
-        if cached:
-            mandi_prices = cached
-            used_cache_fallback = True
-
-    step1 = {**step1, "mandi_prices": mandi_prices}
-
-    if sync_sb and not used_cache_fallback:
-        _persist_step1_telemetry(place_query, step1)
-
-    ranked_crops = [
-        c for c in list(step1.get("ranked_crops") or [])
-        if _is_valid_crop_name(c.get("crop_name"))
-    ]
-    area_acres = float(plot_input.get("area_acres") or 1.0)
-
-    if not ranked_crops or used_cache_fallback:
-        scored = score_crops_step2(
-            step1_payload={
-                "plot_id": step1.get("plot_id"),
-                "region": step1.get("region"),
-                "location": {
-                    "region_code": step1.get("region_code"),
-                    "district": step1.get("region"),
-                    "state": (step1.get("location") or {}).get("state"),
-                },
-                "coordinates": step1.get("coordinates") or {},
-                "soil": step1.get("soil_profile") or {},
-                "weather": step1.get("weather_climate") or {},
-                "mandi_prices": mandi_prices,
-            },
-            area_acres=area_acres,
-        )
-        ranked_crops = [c for c in scored if _is_valid_crop_name(c.get("crop_name"))]
-
-    loc_meta = step1.get("location") or {}
-    ranked_crops = _enrich_crops_with_real_yield_and_economics(
-        ranked_crops,
-        state_name=str(loc_meta.get("state") or plot_input.get("state") or "Karnataka"),
-        district_name=str(loc_meta.get("district") or step1.get("region") or place_query),
-        season=str(plot_input.get("season") or ""),
-        area_acres=area_acres,
-    )
-
-    step2_payload = {
-        **step1,
-        "mandi_prices": mandi_prices,
-        "ranked_crops": ranked_crops,
-        "crops": ranked_crops,
-    }
-
-    try:
-        step3_raw = rank_crops(
-            step2_payload,
-            db=db,
-            top_n=top_n,
-            use_live_supabase=sync_sb,
-        )
-    except TypeError:
-        step3_raw = rank_crops(step2_payload, db=db, top_n=top_n)
-
-    step2_by_key = {_norm_key(row.get("crop_name")): row for row in ranked_crops}
-    step3_ranked: list[Dict[str, Any]] = []
-    for idx, row in enumerate(step3_raw or [], start=1):
-        if not _is_valid_crop_name(row.get("crop_name")):
-            continue
-        item = dict(row)
-        item["rank"] = idx
-        key = _norm_key(item.get("crop_name"))
-        base = step2_by_key.get(key) or {}
-        fit_pct = _extract_fit_pct(item) or _extract_fit_pct(base)
-        if fit_pct > 0.0:
-            item["overall_score_pct"] = fit_pct
-            item["fit_score"] = round(fit_pct / 100.0, 4)
-        if item.get("why_ranked"):
-            item["why_ranked"] = _scrub_stale_zero_fit_text(item["why_ranked"], fit_pct)
-        step3_ranked.append(item)
-
-    step3_by_key = {_norm_key(row.get("crop_name")): row for row in step3_ranked}
-
-    enriched_crops: list[Dict[str, Any]] = []
-    for item in ranked_crops:
-        key = _norm_key(item.get("crop_name"))
-        merged = dict(item)
-        if key in step3_by_key:
-            s3 = step3_by_key[key]
-            merged["step3"] = s3
-            for k in (
-                "rank",
-                "score",
-                "expected_return_or_profit",
-                "saturation_status",
-                "saturation_pct",
-                "why_ranked",
-            ):
-                if s3.get(k) is not None:
-                    merged[k] = s3[k]
-            s3_fit = _extract_fit_pct(s3)
-            effective_fit = s3_fit if s3_fit > 0.0 else _extract_fit_pct(merged)
-            if effective_fit > 0.0:
-                merged["overall_score_pct"] = effective_fit
-                merged["fit_score"] = round(effective_fit / 100.0, 4)
-            if merged.get("why_ranked"):
-                merged["why_ranked"] = _scrub_stale_zero_fit_text(merged["why_ranked"], effective_fit)
-        enriched_crops.append(merged)
-
-    counts = {
-        "actionable": sum(1 for c in enriched_crops if c.get("decision_tier") == "actionable"),
-        "needs_calibration": sum(
-            1 for c in enriched_crops if c.get("decision_tier") == "needs_calibration"
-        ),
-        "no_live_quote": sum(
-            1 for c in enriched_crops if c.get("decision_tier") == "no_live_quote"
-        ),
-    }
-
-    top_slice = enriched_crops[:top_n] if top_n else enriched_crops
-
-    result = {
-        "plot_id": step1.get("plot_id"),
-        "region": step1.get("region"),
-        "region_code": step1.get("region_code"),
-        "constraints": step1.get("constraints") or {},
-        "coordinates": step1.get("coordinates") or {},
-        "soil_profile": step1.get("soil_profile") or {},
-        "weather_climate": step1.get("weather_climate") or {},
-        "mandi_prices": mandi_prices,
-        "used_cache_fallback": used_cache_fallback,
-        "step1_discovered_count": len(mandi_prices),
-        "total_crops_evaluated": len(enriched_crops),
-        "counts": counts,
-        "ranked_crops": top_slice,
-        "all_ranked_crops": enriched_crops,
-        "step3_ranked_crops": step3_ranked,
-        "step2_payload": step2_payload,
-    }
-    _prune_analysis_cache(now)
-    _ANALYSIS_CACHE[cache_key] = (now, result)
-    return result
-
-
-def simulate_crop(
-    analysis_or_step2: Dict[str, Any],
-    crop_name: str,
-    extra_acres: tuple[float, ...] = (0, 100, 200, 400),
     db: str | Path = DB,
-    use_live_supabase: bool = True,
 ) -> Dict[str, Any]:
-    """Run Step 3 saturation & profit simulation from an analyze_plot or Step 2 payload."""
-    step2 = analysis_or_step2.get("step2_payload") or analysis_or_step2
-    return simulate(
-        step2=step2,
-        crop_name=crop_name,
-        extra_acres=extra_acres,
-        db=db,
-        use_live_supabase=use_live_supabase,
-    )
+    step1_2 = _call_run_step1_2(plot_input, force_refresh=force_refresh, db=db)
+    candidates = list(step1_2.get("crops") or step1_2.get("candidate_crops") or [])
+    ranked = rank_crops(step1_2, db=db, top_n=top_n, use_live_supabase=use_live_supabase)
+
+    return {
+        **step1_2,
+        "step1_discovered_count": len(candidates),
+        "step1_2": {
+            "constraints": step1_2["constraints"],
+            "candidate_crops": candidates,
+        },
+        "all_ranked_crops": ranked,
+        "step3_ranked_crops": ranked,
+        "ranked_crops": ranked,
+    }
 
 
 def approve_crop(
-    crop_id: str,
-    plot_id: str,
-    region: str,
-    area_acres: float,
-    sync_supabase: bool = False,
-    db: Optional[str | Path] = None,
+    crop_name: Optional[str] = None,
+    plot_id: str = "PLOT-01",
+    region: str = "Hassan",
+    area_acres: float = 1.0,
+    *,
+    crop_id: Optional[str] = None,
+    sync_supabase: bool = True,
+    db: str | Path = DB,
 ) -> Dict[str, Any]:
-    """Idempotently commit planting acres to SQLite and optionally Supabase RPC."""
+    target = crop_id or crop_name or "Crop"
     return on_approve(
-        crop_id=crop_id,
+        crop_id=target,
         plot_id=plot_id,
         region=region,
         area_acres=area_acres,
-        db=db if db is not None else DB,
+        db=db,
         sync_supabase=sync_supabase,
     )
+
+
+def simulate_crop(
+    analysis_obj: Dict[str, Any],
+    crop_name: str,
+    extra_acres: Tuple[float, ...] = (0.0, 50.0, 150.0, 300.0, 500.0),
+    use_live_supabase: bool = True,
+    db: str | Path = DB,
+) -> Dict[str, Any] | None:
+    _ = use_live_supabase
+    region = str(analysis_obj.get("region") or "Hassan")
+    area = float((analysis_obj.get("constraints") or {}).get("area_acres") or 2.0)
+    pool = (
+        analysis_obj.get("step3_ranked_crops")
+        or analysis_obj.get("ranked_crops")
+        or analysis_obj.get("candidate_crops")
+        or analysis_obj.get("crops")
+        or (analysis_obj.get("step1_2") or {}).get("candidate_crops")
+        or []
+    )
+    target = next((c for c in pool if str(c.get("crop_name", "")).lower() == crop_name.lower()), None)
+    if not target:
+        return None
+
+    sim = simulate_oversupply_scenarios(target, region=region, area_acres=area, db=db)
+    if extra_acres:
+        sat_info = get_crop_saturation(region, target.get("crop_name", crop_name), db=db)
+        base_planted = float(sat_info["planted"])
+        cap = max(float(sat_info["capacity"]), 1.0)
+        cost = float(target.get("estimated_cost_inr") or 30000.0)
+        yr = target.get("yield_range_quintals") or {}
+        exp_q = max(float(yr.get("expected") or 40.0), 1.0)
+        base_price = float(target.get("live_price_per_quintal_inr") or 2400.0)
+        sim["scenarios"] = [
+            {
+                "extra_acres": extra,
+                "regional_saturation_pct": round(((base_planted + float(extra)) / cap) * 100.0, 1),
+                "projected_price_inr_q": round(
+                    base_price
+                    * max(
+                        0.45,
+                        1.0 - max(0.0, ((((base_planted + float(extra)) / cap) * 100.0) - 40.0) * 0.0045),
+                    ),
+                    1,
+                ),
+                "profit": round(
+                    (
+                        base_price
+                        * max(
+                            0.45,
+                            1.0 - max(0.0, ((((base_planted + float(extra)) / cap) * 100.0) - 40.0) * 0.0045),
+                        )
+                        * exp_q
+                    )
+                    - cost
+                ),
+            }
+            for extra in extra_acres
+        ]
+    return sim

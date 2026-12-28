@@ -1,4 +1,8 @@
 from __future__ import annotations
+from frontend.agnes_explainer import explain_crop
+from frontend import storage
+from backend.step3_ledger import connect as connect_ledger
+from backend.pipeline import analyze_plot, approve_crop, simulate_crop
 
 import json
 import sys
@@ -12,10 +16,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.pipeline import analyze_plot, approve_crop, simulate_crop
-from backend.step3_ledger import connect as connect_ledger
-from frontend import storage
-from frontend.agnes_explainer import explain_crop
 
 st.set_page_config(
     page_title="AgroTrace AI | Farm Intelligence",
@@ -130,26 +130,58 @@ def auth_view():
             "<p style='color:#2c3530'>Sign in or create a local demo account.</p>",
             unsafe_allow_html=True,
         )
-        tab1, tab2 = st.tabs(["Sign in", "Create account"])
+        tab1, tab2, tab3 = st.tabs([
+            "Sign in",
+            "Create account",
+            "Admin Login"
+        ])
+
         with tab1:
             with st.form("login"):
-                email = st.text_input("Email address", placeholder="you@example.com")
+                email = st.text_input(
+                    "Email address", placeholder="you@example.com"
+                )
                 password = st.text_input("Password", type="password")
-                submit = st.form_submit_button("Sign in →", type="primary", use_container_width=True)
+
+                submit = st.form_submit_button(
+                    "Sign in →",
+                    type="primary",
+                    use_container_width=True
+                )
+
             if submit:
                 user = storage.verify_user(email, password)
                 if user:
                     st.session_state.user = user
+                    st.session_state.admin_authenticated = False
                     st.rerun()
                 else:
                     st.error("Email or password is incorrect.")
+
         with tab2:
             with st.form("register"):
                 name = st.text_input("Full name")
-                email2 = st.text_input("Email address", key="register_email")
-                p1 = st.text_input("Create password", type="password", key="register_password", help="At least 8 characters.")
-                p2 = st.text_input("Confirm password", type="password", key="register_confirm")
-                submit2 = st.form_submit_button("Create account →", type="primary", use_container_width=True)
+                email2 = st.text_input(
+                    "Email address", key="register_email"
+                )
+                p1 = st.text_input(
+                    "Create password",
+                    type="password",
+                    key="register_password",
+                    help="At least 8 characters."
+                )
+                p2 = st.text_input(
+                    "Confirm password",
+                    type="password",
+                    key="register_confirm"
+                )
+
+                submit2 = st.form_submit_button(
+                    "Create account →",
+                    type="primary",
+                    use_container_width=True
+                )
+
             if submit2:
                 if not name.strip() or not email2.strip() or not p1:
                     st.error("Complete all fields.")
@@ -162,20 +194,142 @@ def auth_view():
                 else:
                     ok, msg = storage.create_user(name, email2, p1)
                     if ok:
-                        st.success(msg + " Use the Sign in tab to continue.")
+                        st.success(
+                            msg + " Use the Sign in tab to continue."
+                        )
                     else:
                         st.error(msg)
-        st.caption("Local prototype authentication. Use a unique demo password; production deployment needs managed authentication and HTTPS.")
+
+        with tab3:
+            st.subheader("Administrator Access")
+
+            with st.form("admin_login"):
+                admin_username = st.text_input("Admin username")
+                admin_password = st.text_input(
+                    "Admin password",
+                    type="password"
+                )
+
+                admin_submit = st.form_submit_button(
+                    "Access Admin Dashboard",
+                    type="primary",
+                    use_container_width=True
+                )
+
+            if admin_submit:
+                try:
+                    import hmac
+
+                    config = st.secrets["admin"]
+
+                    valid = (
+                        hmac.compare_digest(
+                            admin_username,
+                            str(config["username"])
+                        )
+                        and hmac.compare_digest(
+                            admin_password,
+                            str(config["password"])
+                        )
+                    )
+
+                    if valid:
+                        st.session_state.admin_authenticated = True
+                        st.rerun()
+                    else:
+                        st.error("Invalid administrator credentials.")
+
+                except Exception:
+                    st.error(
+                        "Admin configuration missing. "
+                        "Check .streamlit/secrets.toml."
+                    )
+
+            st.caption(
+                "Local prototype authentication. Use a unique demo password; "
+                "production deployment needs managed authentication and HTTPS."
+            )
+# ---------- Admin Dashboard ----------
+
+
+def admin_dashboard():
+    st.title("🌱 AgroTrace AI — Admin Dashboard")
+    st.caption("Private platform management")
+
+    if st.button("↪ Sign out from Admin"):
+        st.session_state.admin_authenticated = False
+        st.rerun()
+
+    stats = storage.get_admin_stats()
+
+    c1, c2, c3, c4 = st.columns(4)
+
+    c1.metric("Registered Users", stats["users"])
+    c2.metric("Total Farms", stats["farms"])
+    c3.metric("Crop Plans", stats["plans"])
+    c4.metric("Decisions", stats["decisions"])
+
+    st.divider()
+    st.subheader("👥 Registered Farmer Accounts")
+
+    search = st.text_input(
+        "Search users",
+        placeholder="Search by name or email"
+    )
+
+    users = storage.get_all_users_admin(search)
+
+    if users:
+        df = pd.DataFrame(users)
+
+        df = df.rename(columns={
+            "id": "User ID",
+            "name": "Full Name",
+            "email": "Email",
+            "created_at": "Registration Date",
+            "farm_count": "Farms",
+            "plan_count": "Crop Plans",
+            "decision_count": "Decisions"
+        })
+
+        st.dataframe(
+            df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        csv = df.to_csv(index=False).encode("utf-8")
+
+        st.download_button(
+            "Download User Report",
+            data=csv,
+            file_name="agrotrace_users.csv",
+            mime="text/csv"
+        )
+    else:
+        st.info("No registered users found.")
+
+    st.divider()
+    st.metric("Active Farm Profiles", stats["active_farms"])
+# ---------- Authentication Routing ----------
 
 
 if "user" not in st.session_state:
     st.session_state.user = None
+
+if "admin_authenticated" not in st.session_state:
+    st.session_state.admin_authenticated = False
+
 if not st.session_state.user:
+    if st.session_state.admin_authenticated:
+        admin_dashboard()
+        st.stop()
+
     auth_view()
     st.stop()
+
 user = st.session_state.user
 uid = int(user["id"])
-
 
 # ---------- User data bootstrap ----------
 farms = storage.get_farms(uid)
@@ -288,7 +442,8 @@ def build_live_state(active_farm: dict, plan_vals: dict) -> tuple[dict, list[dic
         all_names = [c["crop_name"] for c in raw_candidates if c.get("crop_name")] + [
             r["crop_name"] for r in ranked if r.get("crop_name")
         ]
-        pop_map = _fetch_ledger_population(analysis.get("region") or active_farm["region"], all_names)
+        pop_map = _fetch_ledger_population(analysis.get(
+            "region") or active_farm["region"], all_names)
         ranked_by_name = {r["crop_name"].strip().lower(): r for r in ranked}
         seen_names = set()
         merged: list[dict] = []
@@ -307,7 +462,8 @@ def build_live_state(active_farm: dict, plan_vals: dict) -> tuple[dict, list[dic
             if cost_val is None:
                 cost_val = r_info.get("estimated_cost_inr", 0.0)
 
-            yield_q = c.get("yield_range_quintals") or r_info.get("yield_range_quintals")
+            yield_q = c.get("yield_range_quintals") or r_info.get(
+                "yield_range_quintals")
             yield_r = c.get("yield_range") or r_info.get("yield_range")
             real_flags = [
                 f
@@ -397,7 +553,8 @@ if "agnes_messages" not in st.session_state:
 farms = storage.get_farms(uid)
 active = next((f for f in farms if f["is_active"]), farms[0])
 plan = st.session_state.plan_values
-analysis, crops, ranked_crops, is_live, live_error = build_live_state(active, plan)
+analysis, crops, ranked_crops, is_live, live_error = build_live_state(
+    active, plan)
 weather = analysis.get("weather_climate") or {}
 region = analysis.get("region") or active["region"]
 plot_label = active["label"]
@@ -420,7 +577,8 @@ with st.sidebar:
     if st.button("↪ Sign out", use_container_width=True):
         st.session_state.user = None
         st.rerun()
-    st.markdown("<div class='small-label' style='margin:18px 0 8px'>WORKSPACE</div>", unsafe_allow_html=True)
+    st.markdown("<div class='small-label' style='margin:18px 0 8px'>WORKSPACE</div>",
+                unsafe_allow_html=True)
     selected = st.radio(
         "Navigation",
         PAGES,
@@ -430,18 +588,21 @@ with st.sidebar:
     )
     st.session_state.active_page = selected
     st.divider()
-    st.markdown("<div class='small-label'>ACTIVE FARM</div>", unsafe_allow_html=True)
+    st.markdown("<div class='small-label'>ACTIVE FARM</div>",
+                unsafe_allow_html=True)
     st.write(f"**{plot_label}**")
     st.caption(region)
     if is_live:
-        st.markdown("<span class='status-live'>● LIVE PIPELINE & WEATHER</span>", unsafe_allow_html=True)
+        st.markdown(
+            "<span class='status-live'>● LIVE PIPELINE & WEATHER</span>", unsafe_allow_html=True)
         if weather:
             st.caption(
                 f"Avg {weather.get('avg_temp_c', '—')}°C · Max {weather.get('max_temp_7d_c', '—')}°C · "
                 f"7d rain {weather.get('forecast_rain_mm', '—')} mm"
             )
     else:
-        st.markdown("<span class='status-sample'>● FALLBACK SAMPLE DATA</span>", unsafe_allow_html=True)
+        st.markdown(
+            "<span class='status-sample'>● FALLBACK SAMPLE DATA</span>", unsafe_allow_html=True)
         st.caption(f"Live fallback active: {live_error}")
 
 page = st.session_state.active_page
@@ -511,7 +672,8 @@ def crop_df() -> pd.DataFrame:
         yr = c.get("yield_range_quintals") or {}
         expected_q = yr.get("expected")
         if expected_q is None and isinstance(c.get("yield_range"), (list, tuple)) and len(c["yield_range"]) >= 2:
-            expected_q = round((sum(c["yield_range"]) / 2.0) * float(plan["area"]), 1)
+            expected_q = round(
+                (sum(c["yield_range"]) / 2.0) * float(plan["area"]), 1)
         planted = c.get("current_acres")
         cap = c.get("max_acres")
         pop_cell = (
@@ -556,7 +718,8 @@ def get_crop_explanation(crop: dict) -> dict:
     except TypeError:
         pass
 
-    fallback_exp = explain_crop(crop, {"constraints": analysis.get("constraints", {}), "simulation": sim})
+    fallback_exp = explain_crop(
+        crop, {"constraints": analysis.get("constraints", {}), "simulation": sim})
     fallback_exp["simulation"] = sim
     return fallback_exp
 
@@ -569,7 +732,8 @@ if page == "Overview":
         "Live weather, regional mandi saturation, crop fit scores and profit simulations — together in one place.",
     )
     if weather:
-        flags_txt = ", ".join(weather.get("climate_flags") or []) or "No weather alerts"
+        flags_txt = ", ".join(weather.get("climate_flags")
+                              or []) or "No weather alerts"
         st.caption(
             f"LIVE WEATHER ({region}) · Avg temp {weather.get('avg_temp_c', '—')}°C · "
             f"7-day max {weather.get('max_temp_7d_c', '—')}°C · Forecast rain {weather.get('forecast_rain_mm', '—')} mm · {flags_txt}"
@@ -591,33 +755,45 @@ if page == "Overview":
     with b:
         st.metric("Available budget", f"₹{plan['budget']:,.0f}")
     with c:
-        st.metric("Evaluated candidates", len(crops), f"{len(ranked_crops)} within budget")
+        st.metric("Evaluated candidates", len(crops),
+                  f"{len(ranked_crops)} within budget")
     with d:
-        soil_ph = (analysis.get("soil_profile") or {}).get("ph") or active.get("soil_ph")
-        st.metric("Soil pH", f"{float(soil_ph):.1f}" if soil_ph is not None else "Not supplied")
+        soil_ph = (analysis.get("soil_profile") or {}).get(
+            "ph") or active.get("soil_ph")
+        st.metric(
+            "Soil pH", f"{float(soil_ph):.1f}" if soil_ph is not None else "Not supplied")
 
-    section("Your farm at a glance", "Plot location and live Step 3 ranked shortlist")
+    section("Your farm at a glance",
+            "Plot location and live Step 3 ranked shortlist")
     left, right = st.columns([1.2, 1])
     with left:
         coords = analysis.get("coordinates") or {}
-        lat_val = active.get("lat") if active.get("lat") is not None else coords.get("lat")
-        lon_val = active.get("lon") if active.get("lon") is not None else coords.get("lon")
+        lat_val = active.get("lat") if active.get(
+            "lat") is not None else coords.get("lat")
+        lon_val = active.get("lon") if active.get(
+            "lon") is not None else coords.get("lon")
         if lat_val is not None and lon_val is not None:
-            mapdf = pd.DataFrame([{"Farm": plot_label, "Latitude": lat_val, "Longitude": lon_val, "Region": region}])
-            fig = px.scatter_mapbox(mapdf, lat="Latitude", lon="Longitude", hover_name="Farm", hover_data=["Region"], zoom=9, height=340)
-            fig.update_layout(mapbox_style="open-street-map", margin=dict(l=0, r=0, t=0, b=0))
+            mapdf = pd.DataFrame(
+                [{"Farm": plot_label, "Latitude": lat_val, "Longitude": lon_val, "Region": region}])
+            fig = px.scatter_mapbox(mapdf, lat="Latitude", lon="Longitude",
+                                    hover_name="Farm", hover_data=["Region"], zoom=9, height=340)
+            fig.update_layout(mapbox_style="open-street-map",
+                              margin=dict(l=0, r=0, t=0, b=0))
             st.plotly_chart(fig, use_container_width=True)
-            st.caption("Map pin uses plot coordinates. Fit scores are relative prototype rankings from synthetic agronomic profiles.")
+            st.caption(
+                "Map pin uses plot coordinates. Fit scores are relative prototype rankings from synthetic agronomic profiles.")
         else:
             st.info("Coordinates have not been supplied for this plot.")
     with right:
         st.markdown("**Ranked crop shortlist**")
-        display_list = ranked_crops if ranked_crops else sorted(crops, key=lambda x: float(x.get("fit_score", 0)), reverse=True)[:3]
+        display_list = ranked_crops if ranked_crops else sorted(
+            crops, key=lambda x: float(x.get("fit_score", 0)), reverse=True)[:3]
         if display_list:
             for item in display_list:
                 profit_val = item.get("expected_return_or_profit")
                 headline = f"₹{profit_val:,.0f}" if profit_val is not None else f"{float(item.get('fit_score', 0)) * 100:.0f}%"
-                sub_txt = item.get("why_ranked") or f"Relative fit {float(item.get('fit_score', 0)) * 100:.0f}%"
+                sub_txt = item.get(
+                    "why_ranked") or f"Relative fit {float(item.get('fit_score', 0)) * 100:.0f}%"
                 st.markdown(
                     f"<div class='crop-tile' style='margin-bottom:9px'>"
                     f"<b>#{item.get('rank', '—')} {item['crop_name']}</b>"
@@ -626,32 +802,38 @@ if page == "Overview":
                     unsafe_allow_html=True,
                 )
         else:
-            st.info("No crops fit the current budget and area. Increase budget or reduce acreage in Crop Planning.")
+            st.info(
+                "No crops fit the current budget and area. Increase budget or reduce acreage in Crop Planning.")
 
     section("Planning snapshot")
     df = crop_df()
     if not df.empty:
         c1, c2 = st.columns(2)
         with c1:
-            st.plotly_chart(fig_style(px.bar(df, x="Crop", y="Fit score (%)", color="Crop", text_auto=".0f"), 300), use_container_width=True)
+            st.plotly_chart(fig_style(px.bar(df, x="Crop", y="Fit score (%)",
+                            color="Crop", text_auto=".0f"), 300), use_container_width=True)
         with c2:
             y_col = "Est. profit (₹)" if ranked_crops else "Estimated cost (₹)"
-            st.plotly_chart(fig_style(px.bar(df, x="Crop", y=y_col, color="Crop", text_auto=True), 300), use_container_width=True)
+            st.plotly_chart(fig_style(px.bar(
+                df, x="Crop", y=y_col, color="Crop", text_auto=True), 300), use_container_width=True)
     else:
         st.info("No candidate crops to chart for the current budget and acreage.")
 
 
 # ---------- My Farms ----------
 elif page == "My Farms":
-    header("FARM MANAGEMENT", "My farms & plots", "Add, select and maintain your local farm records.")
+    header("FARM MANAGEMENT", "My farms & plots",
+           "Add, select and maintain your local farm records.")
     farms = storage.get_farms(uid)
     st.write(f"**{len(farms)} saved plot(s)**")
     for farm in farms:
         with st.container(border=True):
             x, y, z = st.columns([3, 1, 1])
             with x:
-                st.markdown(f"**{farm['label']}**  {'🟢 Active' if farm['is_active'] else ''}")
-                st.caption(f"{farm['plot_id']} · {farm['region']} · {farm['area_acres']:g} acres")
+                st.markdown(
+                    f"**{farm['label']}**  {'🟢 Active' if farm['is_active'] else ''}")
+                st.caption(
+                    f"{farm['plot_id']} · {farm['region']} · {farm['area_acres']:g} acres")
                 st.caption(
                     f"Coordinates: {farm['lat'] if farm['lat'] is not None else '—'}, "
                     f"{farm['lon'] if farm['lon'] is not None else '—'} · Soil pH: {farm['soil_ph'] if farm['soil_ph'] is not None else '—'}"
@@ -665,27 +847,40 @@ elif page == "My Farms":
                     storage.delete_farm(uid, farm["id"])
                     st.rerun()
 
-    section("Add a farm plot", "Use a supplied preset or enter a farmer-managed plot.")
+    section("Add a farm plot",
+            "Use a supplied preset or enter a farmer-managed plot.")
     with st.form("add_farm", clear_on_submit=True):
         preset_names = [p.get("label", p.get("plot_id")) for p in PLOT_PRESETS]
-        preset_choice = st.selectbox("Start from a supplied preset", ["Custom plot"] + preset_names)
-        preset = next((p for p in PLOT_PRESETS if p.get("label") == preset_choice), {})
+        preset_choice = st.selectbox("Start from a supplied preset", [
+                                     "Custom plot"] + preset_names)
+        preset = next((p for p in PLOT_PRESETS if p.get(
+            "label") == preset_choice), {})
         psoil = preset.get("regional_soil_index", {})
         col1, col2 = st.columns(2)
         label = col1.text_input("Plot name", value=preset.get("label", ""))
         plotid = col2.text_input("Plot ID", value=preset.get("plot_id", ""))
-        region_in = col1.text_input("Region / district", value=preset.get("region", ""))
-        area_in = col2.number_input("Area (acres)", min_value=0.1, max_value=100000.0, value=float(SAMPLE.get("constraints", {}).get("area_acres", 4.5)), step=0.1)
+        region_in = col1.text_input(
+            "Region / district", value=preset.get("region", ""))
+        area_in = col2.number_input("Area (acres)", min_value=0.1, max_value=100000.0, value=float(
+            SAMPLE.get("constraints", {}).get("area_acres", 4.5)), step=0.1)
         col1, col2 = st.columns(2)
-        lat = col1.number_input("Latitude", value=float(preset.get("lat") or 0), format="%.6f")
-        lon = col2.number_input("Longitude", value=float(preset.get("lon") or 0), format="%.6f")
+        lat = col1.number_input("Latitude", value=float(
+            preset.get("lat") or 0), format="%.6f")
+        lon = col2.number_input("Longitude", value=float(
+            preset.get("lon") or 0), format="%.6f")
         col1, col2, col3, col4 = st.columns(4)
-        ph = col1.number_input("Soil pH", min_value=0.0, max_value=14.0, value=float(psoil.get("ph") or 0), step=0.1)
-        nitrogen = col2.number_input("Nitrogen", min_value=0.0, max_value=10000.0, value=float(psoil.get("nitrogen") or 0), step=1.0)
-        phosphorus = col3.number_input("Phosphorus", min_value=0.0, max_value=10000.0, value=float(psoil.get("phosphorus") or 0), step=1.0)
-        potassium = col4.number_input("Potassium", min_value=0.0, max_value=10000.0, value=float(psoil.get("potassium") or 0), step=1.0)
-        notes = st.text_area("Field notes", placeholder="Optional observations; avoid entering sensitive personal information.")
-        save = st.form_submit_button("Save plot", type="primary", use_container_width=True)
+        ph = col1.number_input("Soil pH", min_value=0.0, max_value=14.0, value=float(
+            psoil.get("ph") or 0), step=0.1)
+        nitrogen = col2.number_input("Nitrogen", min_value=0.0, max_value=10000.0, value=float(
+            psoil.get("nitrogen") or 0), step=1.0)
+        phosphorus = col3.number_input("Phosphorus", min_value=0.0, max_value=10000.0, value=float(
+            psoil.get("phosphorus") or 0), step=1.0)
+        potassium = col4.number_input("Potassium", min_value=0.0, max_value=10000.0, value=float(
+            psoil.get("potassium") or 0), step=1.0)
+        notes = st.text_area(
+            "Field notes", placeholder="Optional observations; avoid entering sensitive personal information.")
+        save = st.form_submit_button(
+            "Save plot", type="primary", use_container_width=True)
     if save:
         if not label.strip() or not plotid.strip() or not region_in.strip():
             st.error("Plot name, plot ID and region are required.")
@@ -712,20 +907,28 @@ elif page == "My Farms":
 
 # ---------- Crop Planning ----------
 elif page == "Crop Planning":
-    header("PLAN YOUR SEASON", "Crop planning workspace", "Update plot constraints to recalculate weather, fit scores and regional ledger profit.")
+    header("PLAN YOUR SEASON", "Crop planning workspace",
+           "Update plot constraints to recalculate weather, fit scores and regional ledger profit.")
     st.info("Saving planning inputs immediately updates live Step 1–2 agronomic fit and Step 3 ledger rankings across all pages.")
     with st.form("planning_form"):
         farms = storage.get_farms(uid)
         labels = {f["label"]: f for f in farms}
-        selected_label = st.selectbox("Farm plot", list(labels), index=next((i for i, f in enumerate(farms) if f["is_active"]), 0))
+        selected_label = st.selectbox("Farm plot", list(labels), index=next(
+            (i for i, f in enumerate(farms) if f["is_active"]), 0))
         col1, col2 = st.columns(2)
-        area = col1.number_input("Cultivable area (acres)", min_value=0.1, max_value=100000.0, value=float(plan["area"]), step=0.1)
-        budget = col2.number_input("Available budget (₹)", min_value=0.0, max_value=1_000_000_000.0, value=float(plan["budget"]), step=1000.0)
+        area = col1.number_input("Cultivable area (acres)", min_value=0.1,
+                                 max_value=100000.0, value=float(plan["area"]), step=0.1)
+        budget = col2.number_input("Available budget (₹)", min_value=0.0,
+                                   max_value=1_000_000_000.0, value=float(plan["budget"]), step=1000.0)
         col1, col2 = st.columns(2)
-        water = col1.selectbox("Water availability", ["Low", "Medium", "High"], index=["Low", "Medium", "High"].index(plan["water"]))
-        season = col2.selectbox("Growing season", ["Kharif", "Rabi", "Summer"], index=["Kharif", "Rabi", "Summer"].index(plan["season"]))
-        notes = st.text_area("Additional field notes", value=plan.get("notes", ""), placeholder="Optional notes about irrigation, field conditions or constraints.")
-        submitted = st.form_submit_button("Save & recalculate", type="primary", use_container_width=True)
+        water = col1.selectbox("Water availability", ["Low", "Medium", "High"], index=[
+                               "Low", "Medium", "High"].index(plan["water"]))
+        season = col2.selectbox("Growing season", ["Kharif", "Rabi", "Summer"], index=[
+                                "Kharif", "Rabi", "Summer"].index(plan["season"]))
+        notes = st.text_area("Additional field notes", value=plan.get(
+            "notes", ""), placeholder="Optional notes about irrigation, field conditions or constraints.")
+        submitted = st.form_submit_button(
+            "Save & recalculate", type="primary", use_container_width=True)
     if submitted:
         if area <= 0:
             st.error("Area must be greater than zero.")
@@ -734,8 +937,10 @@ elif page == "Crop Planning":
         else:
             chosen = labels[selected_label]
             storage.set_active_farm(uid, chosen["id"])
-            st.session_state.plan_values = {"area": area, "budget": budget, "water": water, "season": season, "notes": notes}
-            storage.save_plan(uid, chosen["id"], area, budget, water, season, notes)
+            st.session_state.plan_values = {
+                "area": area, "budget": budget, "water": water, "season": season, "notes": notes}
+            storage.save_plan(uid, chosen["id"],
+                              area, budget, water, season, notes)
             run_live_analysis.clear()
             st.success("Planning inputs saved and pipeline recalculated.")
             st.rerun()
@@ -744,17 +949,20 @@ elif page == "Crop Planning":
     plans = storage.get_plans(uid, 10)
     if plans:
         st.dataframe(
-            pd.DataFrame(plans)[["created_at", "plot_label", "area_acres", "budget_inr", "water_availability", "season", "notes"]],
+            pd.DataFrame(plans)[["created_at", "plot_label", "area_acres",
+                                 "budget_inr", "water_availability", "season", "notes"]],
             hide_index=True,
             use_container_width=True,
         )
     else:
-        st.caption("No saved plans yet. Save the form above to create your first planning record.")
+        st.caption(
+            "No saved plans yet. Save the form above to create your first planning record.")
 
 
 # ---------- Recommendations ----------
 elif page == "Recommendations":
-    header("CROP INTELLIGENCE", "Ranked crop recommendations", "Live Step 1–2 fit scores combined with Step 3 regional saturation, profit & Agnes AI explanations.")
+    header("CROP INTELLIGENCE", "Ranked crop recommendations",
+           "Live Step 1–2 fit scores combined with Step 3 regional saturation, profit & Agnes AI explanations.")
     st.caption("Relative prototype fit scores trained on synthetic agronomic profiles, ranked by expected profit, saturation penalty and real risk flags.")
     col1, col2 = st.columns([2, 1])
     query = col1.text_input("Search crops", placeholder="Search by crop name")
@@ -764,15 +972,20 @@ elif page == "Recommendations":
         for c in crops
         if query.lower() in c.get("crop_name", "").lower() and float(c.get("fit_score", 0)) * 100 >= min_score
     ]
-    order = st.selectbox("Sort candidates", ["Step 3 overall rank", "Highest fit score", "Highest est. profit", "Lowest estimated cost"])
+    order = st.selectbox("Sort candidates", [
+                         "Step 3 overall rank", "Highest fit score", "Highest est. profit", "Lowest estimated cost"])
     if order == "Step 3 overall rank":
-        visible = sorted(visible, key=lambda x: (x.get("rank") is None, x.get("rank") or 999))
+        visible = sorted(visible, key=lambda x: (
+            x.get("rank") is None, x.get("rank") or 999))
     elif order == "Highest fit score":
-        visible = sorted(visible, key=lambda x: x.get("fit_score", 0), reverse=True)
+        visible = sorted(visible, key=lambda x: x.get(
+            "fit_score", 0), reverse=True)
     elif order == "Highest est. profit":
-        visible = sorted(visible, key=lambda x: x.get("expected_return_or_profit") or -1e9, reverse=True)
+        visible = sorted(visible, key=lambda x: x.get(
+            "expected_return_or_profit") or -1e9, reverse=True)
     else:
-        visible = sorted(visible, key=lambda x: x.get("estimated_cost_inr", float("inf")))
+        visible = sorted(visible, key=lambda x: x.get(
+            "estimated_cost_inr", float("inf")))
 
     if not visible:
         st.warning(
@@ -782,14 +995,17 @@ elif page == "Recommendations":
 
     for start in range(0, len(visible), 2):
         cols = st.columns(2)
-        for col, crop in zip(cols, visible[start : start + 2]):
+        for col, crop in zip(cols, visible[start: start + 2]):
             y = crop.get("yield_range_quintals") or {}
             y_low = y.get("low")
             y_high = y.get("high")
             if (y_low is None or y_high is None) and isinstance(crop.get("yield_range"), (list, tuple)) and len(crop["yield_range"]) >= 2:
-                y_low = round(float(crop["yield_range"][0]) * float(plan["area"]), 1)
-                y_high = round(float(crop["yield_range"][1]) * float(plan["area"]), 1)
-            yield_disp = f"{y_low}–{y_high} q" if (y_low is not None and y_high is not None) else "—"
+                y_low = round(float(crop["yield_range"][0])
+                              * float(plan["area"]), 1)
+                y_high = round(
+                    float(crop["yield_range"][1]) * float(plan["area"]), 1)
+            yield_disp = f"{y_low}–{y_high} q" if (
+                y_low is not None and y_high is not None) else "—"
 
             planted = crop.get("current_acres")
             cap = crop.get("max_acres")
@@ -801,13 +1017,17 @@ elif page == "Recommendations":
 
             with col:
                 with st.container(border=True):
-                    rank_badge = f"Rank #{crop['rank']} · " if crop.get("rank") else ""
+                    rank_badge = f"Rank #{crop['rank']} · " if crop.get(
+                        "rank") else ""
                     st.subheader(f"{rank_badge}{crop['crop_name']}")
                     m1, m2, m3 = st.columns(3)
-                    m1.metric("Relative fit", f"{float(crop.get('fit_score', 0)) * 100:.0f}%")
-                    profit_disp = f"₹{crop['expected_return_or_profit']:,.0f}" if crop.get("expected_return_or_profit") is not None else "Over budget"
+                    m1.metric("Relative fit",
+                              f"{float(crop.get('fit_score', 0)) * 100:.0f}%")
+                    profit_disp = f"₹{crop['expected_return_or_profit']:,.0f}" if crop.get(
+                        "expected_return_or_profit") is not None else "Over budget"
                     m2.metric("Est. profit", profit_disp)
-                    sat_disp = f"{crop['saturation_pct']:.1f}% ({crop.get('saturation_status', 'low')})" if crop.get("saturation_pct") is not None else "—"
+                    sat_disp = f"{crop['saturation_pct']:.1f}% ({crop.get('saturation_status', 'low')})" if crop.get(
+                        "saturation_pct") is not None else "—"
                     m3.metric("Saturation", sat_disp)
 
                     st.caption(
@@ -827,38 +1047,48 @@ elif page == "Recommendations":
                             st.warning(item)
                         sim = explanation.get("simulation")
                         if sim and sim.get("scenarios"):
-                            st.markdown(f"**Oversupply stress test** (Break-even price: **₹{sim['break_even_price']}/quintal**)")
-                            st.dataframe(pd.DataFrame(sim["scenarios"]), hide_index=True, use_container_width=True)
+                            st.markdown(
+                                f"**Oversupply stress test** (Break-even price: **₹{sim['break_even_price']}/quintal**)")
+                            st.dataframe(pd.DataFrame(
+                                sim["scenarios"]), hide_index=True, use_container_width=True)
                         st.caption(explanation["disclaimer"])
 
                     if st.button("Ask Agnes about this crop", key=f"agnes_{crop['crop_name']}"):
                         q_text = f"Explain {crop['crop_name']} for my current plan."
-                        st.session_state.agnes_messages.append({"role": "user", "content": q_text})
+                        st.session_state.agnes_messages.append(
+                            {"role": "user", "content": q_text})
                         st.session_state.active_page = "Agnes AI"
                         st.rerun()
 
 
 # ---------- Crop Comparison ----------
 elif page == "Crop Comparison":
-    header("COMPARE OPTIONS", "Crop comparison studio", "Compare live fit scores, expected profit, saturation and oversupply stress scenarios.")
+    header("COMPARE OPTIONS", "Crop comparison studio",
+           "Compare live fit scores, expected profit, saturation and oversupply stress scenarios.")
     df = crop_df()
     if not df.empty:
         all_names = df["Crop"].tolist()
-        selected_crops = st.multiselect("Crops to compare", all_names, default=all_names)
-        metric = st.selectbox("Chart metric", ["Est. profit (₹)", "Fit score (%)", "Estimated cost (₹)", "Saturation (%)", "Expected yield (quintals)"])
+        selected_crops = st.multiselect(
+            "Crops to compare", all_names, default=all_names)
+        metric = st.selectbox("Chart metric", [
+                              "Est. profit (₹)", "Fit score (%)", "Estimated cost (₹)", "Saturation (%)", "Expected yield (quintals)"])
         if selected_crops:
             comp = df[df["Crop"].isin(selected_crops)]
-            st.plotly_chart(fig_style(px.bar(comp, x="Crop", y=metric, color="Crop", text_auto=True), 380), use_container_width=True)
+            st.plotly_chart(fig_style(px.bar(comp, x="Crop", y=metric,
+                            color="Crop", text_auto=True), 380), use_container_width=True)
             st.dataframe(comp, hide_index=True, use_container_width=True)
         else:
-            st.info("Select at least one crop above to view comparison charts and metrics.")
+            st.info(
+                "Select at least one crop above to view comparison charts and metrics.")
     else:
-        st.warning("No candidate crops available for comparison under the current budget and acreage. Adjust them in Crop Planning.")
+        st.warning(
+            "No candidate crops available for comparison under the current budget and acreage. Adjust them in Crop Planning.")
 
 
 # ---------- Regional Insights ----------
 elif page == "Regional Insights":
-    header("REGIONAL INTELLIGENCE", "Regional supply & oversupply simulator", "Explore regional mandi saturation and test what happens if neighboring farms plant the same crop.")
+    header("REGIONAL INTELLIGENCE", "Regional supply & oversupply simulator",
+           "Explore regional mandi saturation and test what happens if neighboring farms plant the same crop.")
     st.metric("Selected region", region)
 
     ledger_rows = []
@@ -876,25 +1106,31 @@ elif page == "Regional Insights":
         )
     if ledger_rows:
         st.subheader("Regional crop population (planted acreage vs. capacity)")
-        st.dataframe(pd.DataFrame(ledger_rows), hide_index=True, use_container_width=True)
+        st.dataframe(pd.DataFrame(ledger_rows),
+                     hide_index=True, use_container_width=True)
 
     if ranked_crops:
-        sim_crop_name = st.selectbox("Select ranked crop to simulate regional oversupply", [c["crop_name"] for c in ranked_crops])
+        sim_crop_name = st.selectbox("Select ranked crop to simulate regional oversupply", [
+                                     c["crop_name"] for c in ranked_crops])
         sim = simulate_crop(analysis, sim_crop_name)
-        st.metric("Break-even mandi price", f"₹{sim['break_even_price']}/quintal")
+        st.metric("Break-even mandi price",
+                  f"₹{sim['break_even_price']}/quintal")
         sim_df = pd.DataFrame(sim["scenarios"])
         st.plotly_chart(
-            fig_style(px.line(sim_df, x="extra_acres", y="profit", markers=True, title=f"Projected profit vs. extra regional acres ({sim_crop_name})"), 320),
+            fig_style(px.line(sim_df, x="extra_acres", y="profit", markers=True,
+                      title=f"Projected profit vs. extra regional acres ({sim_crop_name})"), 320),
             use_container_width=True,
         )
         st.dataframe(sim_df, hide_index=True, use_container_width=True)
     else:
-        st.info("Increase budget or adjust area in Crop Planning to see ranked regional simulations.")
+        st.info(
+            "Increase budget or adjust area in Crop Planning to see ranked regional simulations.")
 
 
 # ---------- Agnes AI ----------
 elif page == "Agnes AI":
-    header("AGNES AI", "Understand the trade-offs", "Ask questions about your live ranked crops, budget, weather risks and regional saturation.")
+    header("AGNES AI", "Understand the trade-offs",
+           "Ask questions about your live ranked crops, budget, weather risks and regional saturation.")
 
     def answer_agnes_question(user_q: str) -> str:
         q = user_q.lower()
@@ -904,7 +1140,8 @@ elif page == "Agnes AI":
             return (
                 f"### {e['title']}\n\n**Key reasoning**\n"
                 + "\n".join(f"- {x}" for x in e["positives"])
-                + ("\n\n**Watch-outs**\n" + "\n".join(f"- {x}" for x in e["cautions"]) if e["cautions"] else "")
+                + ("\n\n**Watch-outs**\n" +
+                   "\n".join(f"- {x}" for x in e["cautions"]) if e["cautions"] else "")
                 + f"\n\n_{e['disclaimer']}_"
             )
         if any(k in q for k in ["budget", "cost", "afford"]):
@@ -921,9 +1158,11 @@ elif page == "Agnes AI":
             )
         if ranked_crops:
             top = ranked_crops[0]
-            top_crop_obj = next((c for c in crops if c["crop_name"].lower() == top["crop_name"].lower()), top)
+            top_crop_obj = next(
+                (c for c in crops if c["crop_name"].lower() == top["crop_name"].lower()), top)
             e = get_crop_explanation(top_crop_obj)
-            summary_lines = "\n".join(f"- **#{r['rank']} {r['crop_name']}**: {r['why_ranked']}" for r in ranked_crops)
+            summary_lines = "\n".join(
+                f"- **#{r['rank']} {r['crop_name']}**: {r['why_ranked']}" for r in ranked_crops)
             return (
                 f"### Top Recommendation: {top['crop_name']}\n\n"
                 f"{e['positives'][0] if e.get('positives') else top['why_ranked']}\n\n"
@@ -936,7 +1175,8 @@ elif page == "Agnes AI":
         and st.session_state.agnes_messages[-1].get("role") == "user"
     ):
         last_user_q = st.session_state.agnes_messages[-1]["content"]
-        st.session_state.agnes_messages.append({"role": "assistant", "content": answer_agnes_question(last_user_q)})
+        st.session_state.agnes_messages.append(
+            {"role": "assistant", "content": answer_agnes_question(last_user_q)})
 
     left, right = st.columns([1.7, 1])
     with left:
@@ -949,20 +1189,26 @@ elif page == "Agnes AI":
         for msg in st.session_state.agnes_messages:
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
-        prompt = st.chat_input("Ask Agnes about crops, profit, saturation, weather or budget…")
+        prompt = st.chat_input(
+            "Ask Agnes about crops, profit, saturation, weather or budget…")
         if prompt:
-            st.session_state.agnes_messages.append({"role": "user", "content": prompt})
-            st.session_state.agnes_messages.append({"role": "assistant", "content": answer_agnes_question(prompt)})
+            st.session_state.agnes_messages.append(
+                {"role": "user", "content": prompt})
+            st.session_state.agnes_messages.append(
+                {"role": "assistant", "content": answer_agnes_question(prompt)})
             st.rerun()
     with right:
         st.markdown("**Try asking**")
-        sample_prompts = ["What crop should I grow?", "Why did the top crop rank #1?", "How does live weather affect my plot?", "Is my budget enough?"]
+        sample_prompts = ["What crop should I grow?", "Why did the top crop rank #1?",
+                          "How does live weather affect my plot?", "Is my budget enough?"]
         if crops:
             sample_prompts.append(f"Explain {crops[0]['crop_name']}")
         for p in sample_prompts:
             if st.button(p, use_container_width=True):
-                st.session_state.agnes_messages.append({"role": "user", "content": p})
-                st.session_state.agnes_messages.append({"role": "assistant", "content": answer_agnes_question(p)})
+                st.session_state.agnes_messages.append(
+                    {"role": "user", "content": p})
+                st.session_state.agnes_messages.append(
+                    {"role": "assistant", "content": answer_agnes_question(p)})
                 st.session_state.active_page = "Agnes AI"
                 st.rerun()
         if st.button("Clear conversation", use_container_width=True):
@@ -972,37 +1218,47 @@ elif page == "Agnes AI":
 
 # ---------- Decision History ----------
 elif page == "Decision History":
-    header("FARMER CONTROL", "Your decisions, your records", "Approve a crop to update the regional ledger or log a local decision note.")
+    header("FARMER CONTROL", "Your decisions, your records",
+           "Approve a crop to update the regional ledger or log a local decision note.")
     with st.form("decision_form"):
-        crop_options = [c["crop_name"] for c in crops] or ["French Beans", "Tomato", "Onion"]
+        crop_options = [c["crop_name"]
+                        for c in crops] or ["French Beans", "Tomato", "Onion"]
         crop_name = st.selectbox("Crop under consideration", crop_options)
-        decision = st.radio("Your decision", ["Approved", "Rejected", "Needs review"], horizontal=True)
-        note = st.text_area("Decision note (optional)", placeholder="Why are you making this decision? Add field observations.")
-        save = st.form_submit_button("Save decision & update ledger", type="primary", use_container_width=True)
+        decision = st.radio(
+            "Your decision", ["Approved", "Rejected", "Needs review"], horizontal=True)
+        note = st.text_area("Decision note (optional)",
+                            placeholder="Why are you making this decision? Add field observations.")
+        save = st.form_submit_button(
+            "Save decision & update ledger", type="primary", use_container_width=True)
     if save:
         ledger_msg = ""
         if decision == "Approved":
             try:
-                ledger_res = approve_crop(crop_name, active["plot_id"], region, float(plan["area"]))
+                ledger_res = approve_crop(
+                    crop_name, active["plot_id"], region, float(plan["area"]))
                 run_live_analysis.clear()
                 ledger_msg = f" Regional ledger updated ({ledger_res['saturation_pct']}% saturation in {region})."
             except Exception as exc:
                 ledger_msg = f" Ledger note: {exc}"
-        storage.save_decision(uid, active["id"], plot_label, region, crop_name, float(plan["area"]), decision, note)
+        storage.save_decision(uid, active["id"], plot_label, region, crop_name, float(
+            plan["area"]), decision, note)
         st.success(f"Decision saved to your history.{ledger_msg}")
         st.rerun()
 
     decisions = storage.get_decisions(uid)
-    section("Decision history", f"{len(decisions)} saved record(s), scoped to your account")
+    section("Decision history",
+            f"{len(decisions)} saved record(s), scoped to your account")
     if decisions:
         dfdec = pd.DataFrame(decisions)
         st.dataframe(
-            dfdec[["created_at", "plot_label", "crop_name", "area_acres", "decision", "note", "ledger_status"]],
+            dfdec[["created_at", "plot_label", "crop_name",
+                   "area_acres", "decision", "note", "ledger_status"]],
             hide_index=True,
             use_container_width=True,
         )
         with st.expander("Delete a local decision record"):
-            choice = st.selectbox("Select record", decisions, format_func=lambda d: f"#{d['id']} · {d['crop_name']} · {d['decision']}")
+            choice = st.selectbox(
+                "Select record", decisions, format_func=lambda d: f"#{d['id']} · {d['crop_name']} · {d['decision']}")
             if st.button("Delete selected record"):
                 storage.delete_decision(uid, choice["id"])
                 st.rerun()
@@ -1012,11 +1268,14 @@ elif page == "Decision History":
 
 # ---------- Settings ----------
 elif page == "Settings":
-    header("ACCOUNT", "Workspace settings", "Review your account and local data controls.")
-    st.markdown("<div class='panel'><div class='panel-title'>Account profile</div>", unsafe_allow_html=True)
+    header("ACCOUNT", "Workspace settings",
+           "Review your account and local data controls.")
+    st.markdown("<div class='panel'><div class='panel-title'>Account profile</div>",
+                unsafe_allow_html=True)
     st.write("**Name:**", user["name"])
     st.write("**Email:**", user["email"])
-    st.caption("Account data is stored in the local SQLite database on this computer.")
+    st.caption(
+        "Account data is stored in the local SQLite database on this computer.")
     st.markdown("</div>", unsafe_allow_html=True)
     section("Your workspace data")
     st.metric("Saved farm plots", len(storage.get_farms(uid)))
@@ -1026,13 +1285,19 @@ elif page == "Settings":
 
 # ---------- About ----------
 else:
-    header("ABOUT AGROTRACE", "Agriculture decisions, made clearer", "A farmer-first regional crop and supply co-pilot.")
+    header("ABOUT AGROTRACE", "Agriculture decisions, made clearer",
+           "A farmer-first regional crop and supply co-pilot.")
     for title, body in [
-        ("01 · Plot intelligence & live weather", "Combines plot coordinates and soil profile with live Open-Meteo 7-day weather signals."),
-        ("02 · Prototype agronomic fit model", "Scores crops using a prototype fit model trained on synthetic agronomic profiles generated from crop_profiles.json."),
-        ("03 · Regional supply ledger", "Tracks regional planted acreage vs. mandi capacity in SQLite, penalizes oversaturated crops, and runs what-if price stress tests."),
-        ("04 · Agnes AI explanations", "Explains ranked recommendations, break-even prices, and weather/market risks in plain language."),
-        ("05 · Farmer-in-the-loop approval", "Approving a crop records the farmer's decision and updates regional planted acreage live."),
+        ("01 · Plot intelligence & live weather",
+         "Combines plot coordinates and soil profile with live Open-Meteo 7-day weather signals."),
+        ("02 · Prototype agronomic fit model",
+         "Scores crops using a prototype fit model trained on synthetic agronomic profiles generated from crop_profiles.json."),
+        ("03 · Regional supply ledger",
+         "Tracks regional planted acreage vs. mandi capacity in SQLite, penalizes oversaturated crops, and runs what-if price stress tests."),
+        ("04 · Agnes AI explanations",
+         "Explains ranked recommendations, break-even prices, and weather/market risks in plain language."),
+        ("05 · Farmer-in-the-loop approval",
+         "Approving a crop records the farmer's decision and updates regional planted acreage live."),
     ]:
         with st.container(border=True):
             st.markdown(f"**{title}**")

@@ -16,3 +16,5 @@ data/*.parquet
 models/
 *.db
 *.sqlite3
+
+.streamlit/secrets.toml

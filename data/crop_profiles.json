@@ -1147,26 +1147,6 @@
     "source_basis": "lags_parquet_auto_merge"
   },
   {
-    "crop_name": "Atcanut (Raw)",
-    "category": "Dataset Crop",
-    "min_ph": 5.8,
-    "max_ph": 7.6,
-    "ideal_nitrogen": 140,
-    "ideal_temp_c": 26.0,
-    "ideal_rain_mm": 40.0,
-    "water_need": "medium",
-    "seasons": [
-      "Kharif",
-      "Rabi",
-      "Summer"
-    ],
-    "base_yield_quintals_per_acre": 16.0,
-    "base_cost_inr_per_acre": 14000,
-    "perishability": "low",
-    "duration_days": 100,
-    "source_basis": "lags_parquet_auto_merge"
-  },
-  {
     "crop_name": "Bajra",
     "category": "Dataset Crop",
     "min_ph": 5.8,

@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import argparse
 import json
@@ -8,6 +8,8 @@ import numpy as np
 import pandas as pd
 import xgboost as xgb
 from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
+
+UNKNOWN_CAT = "__unknown__"
 
 
 def clean_apy_dataframe(df: pd.DataFrame) -> pd.DataFrame:
@@ -105,11 +107,32 @@ def main() -> None:
     num_cols = ["prev_yield", "roll3_yield", "prev_area", "crop_season_avg_yield"]
     feature_cols = cat_cols + num_cols
 
-    for col in cat_cols:
-        feat_df[col] = feat_df[col].astype("category")
+    train_mask = feat_df["year_num"] <= args.cutoff_year
+    test_mask = feat_df["year_num"] > args.cutoff_year
 
-    train_df = feat_df[feat_df["year_num"] <= args.cutoff_year]
-    test_df = feat_df[feat_df["year_num"] > args.cutoff_year]
+    categories: dict[str, list[str]] = {}
+    for col in cat_cols:
+        train_vals = (
+            feat_df.loc[train_mask, col]
+            .fillna(UNKNOWN_CAT)
+            .astype(str)
+            .str.strip()
+            .replace({"": UNKNOWN_CAT, "nan": UNKNOWN_CAT, "None": UNKNOWN_CAT})
+        )
+        vocab = sorted(set(train_vals.tolist()) | {UNKNOWN_CAT})
+        categories[col] = vocab
+        dtype = pd.CategoricalDtype(categories=vocab, ordered=False)
+        feat_df[col] = pd.Categorical(
+            feat_df[col]
+            .fillna(UNKNOWN_CAT)
+            .astype(str)
+            .str.strip()
+            .replace({"": UNKNOWN_CAT, "nan": UNKNOWN_CAT, "None": UNKNOWN_CAT}),
+            dtype=dtype,
+        )
+
+    train_df = feat_df[train_mask]
+    test_df = feat_df[test_mask]
 
     model = xgb.XGBRegressor(
         n_estimators=500,
@@ -147,6 +170,17 @@ def main() -> None:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     model.save_model(args.out_dir / "model.json")
+
+    meta = {
+        "feature_cols": feature_cols,
+        "cat_cols": cat_cols,
+        "num_cols": num_cols,
+        "categories": categories,
+        "unknown_token": UNKNOWN_CAT,
+        "target_transform": "log1p",
+        "cutoff_year": int(args.cutoff_year),
+    }
+    (args.out_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     latest_lags = (
         cleaned_df.sort_values("year_num")

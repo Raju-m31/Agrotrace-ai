@@ -5,7 +5,12 @@
     "region": "Bengaluru Rural",
     "lat": 13.2846,
     "lon": 77.6078,
-    "regional_soil_index": { "ph": 6.4, "nitrogen": 210, "phosphorus": 18, "potassium": 195 }
+    "regional_soil_index": {
+      "ph": 6.4,
+      "nitrogen": 210,
+      "phosphorus": 18,
+      "potassium": 195
+    }
   },
   {
     "plot_id": "KA-HAS-01",
@@ -13,7 +18,12 @@
     "region": "Hassan",
     "lat": 13.0072,
     "lon": 76.0962,
-    "regional_soil_index": { "ph": 6.2, "nitrogen": 225, "phosphorus": 20, "potassium": 210 }
+    "regional_soil_index": {
+      "ph": 6.2,
+      "nitrogen": 225,
+      "phosphorus": 20,
+      "potassium": 210
+    }
   },
   {
     "plot_id": "KA-KLR-01",
@@ -21,7 +31,12 @@
     "region": "Kolar",
     "lat": 13.1362,
     "lon": 78.1291,
-    "regional_soil_index": { "ph": 6.8, "nitrogen": 185, "phosphorus": 15, "potassium": 180 }
+    "regional_soil_index": {
+      "ph": 6.8,
+      "nitrogen": 185,
+      "phosphorus": 15,
+      "potassium": 180
+    }
   },
   {
     "plot_id": "KA-MYS-01",
@@ -29,23 +44,38 @@
     "region": "Mysuru",
     "lat": 12.2958,
     "lon": 76.6394,
-    "regional_soil_index": { "ph": 6.7, "nitrogen": 215, "phosphorus": 19, "potassium": 200 }
+    "regional_soil_index": {
+      "ph": 6.7,
+      "nitrogen": 215,
+      "phosphorus": 19,
+      "potassium": 200
+    }
   },
   {
     "plot_id": "KA-CKM-01",
     "label": "Chikkamagaluru Hill & Transition Plot (Hilly Zone - Chikkamagaluru)",
     "region": "Chikkamagaluru",
     "lat": 13.3161,
-    "lon": 75.7720,
-    "regional_soil_index": { "ph": 5.8, "nitrogen": 240, "phosphorus": 21, "potassium": 225 }
+    "lon": 75.772,
+    "regional_soil_index": {
+      "ph": 5.8,
+      "nitrogen": 240,
+      "phosphorus": 21,
+      "potassium": 225
+    }
   },
   {
     "plot_id": "KA-MNG-01",
     "label": "Mangaluru Coastal Plot (Coastal Zone - Dakshina Kannada)",
     "region": "Dakshina Kannada",
     "lat": 12.9141,
-    "lon": 74.8560,
-    "regional_soil_index": { "ph": 5.6, "nitrogen": 220, "phosphorus": 17, "potassium": 185 }
+    "lon": 74.856,
+    "regional_soil_index": {
+      "ph": 5.6,
+      "nitrogen": 220,
+      "phosphorus": 17,
+      "potassium": 185
+    }
   },
   {
     "plot_id": "KA-CTA-01",
@@ -53,7 +83,12 @@
     "region": "Chitradurga",
     "lat": 14.2226,
     "lon": 76.4007,
-    "regional_soil_index": { "ph": 7.4, "nitrogen": 175, "phosphorus": 14, "potassium": 215 }
+    "regional_soil_index": {
+      "ph": 7.4,
+      "nitrogen": 175,
+      "phosphorus": 14,
+      "potassium": 215
+    }
   },
   {
     "plot_id": "KA-DVG-01",
@@ -61,15 +96,25 @@
     "region": "Davanagere",
     "lat": 14.4644,
     "lon": 75.9218,
-    "regional_soil_index": { "ph": 7.2, "nitrogen": 205, "phosphorus": 18, "potassium": 230 }
+    "regional_soil_index": {
+      "ph": 7.2,
+      "nitrogen": 205,
+      "phosphorus": 18,
+      "potassium": 230
+    }
   },
   {
     "plot_id": "KA-HUB-01",
     "label": "Hubballi-Dharwad Transition Plot (Northern Transition - Dharwad)",
     "region": "Dharwad",
     "lat": 15.3647,
-    "lon": 75.1240,
-    "regional_soil_index": { "ph": 7.1, "nitrogen": 210, "phosphorus": 19, "potassium": 220 }
+    "lon": 75.124,
+    "regional_soil_index": {
+      "ph": 7.1,
+      "nitrogen": 210,
+      "phosphorus": 19,
+      "potassium": 220
+    }
   },
   {
     "plot_id": "KA-BGM-01",
@@ -77,7 +122,12 @@
     "region": "Belagavi",
     "lat": 15.8497,
     "lon": 74.4977,
-    "regional_soil_index": { "ph": 7.3, "nitrogen": 220, "phosphorus": 20, "potassium": 235 }
+    "regional_soil_index": {
+      "ph": 7.3,
+      "nitrogen": 220,
+      "phosphorus": 20,
+      "potassium": 235
+    }
   },
   {
     "plot_id": "KA-BLY-01",
@@ -85,7 +135,12 @@
     "region": "Ballari",
     "lat": 15.1394,
     "lon": 76.9214,
-    "regional_soil_index": { "ph": 7.8, "nitrogen": 180, "phosphorus": 15, "potassium": 240 }
+    "regional_soil_index": {
+      "ph": 7.8,
+      "nitrogen": 180,
+      "phosphorus": 15,
+      "potassium": 240
+    }
   },
   {
     "plot_id": "KA-KLB-01",
@@ -93,6 +148,403 @@
     "region": "Kalaburagi",
     "lat": 17.3297,
     "lon": 76.8343,
-    "regional_soil_index": { "ph": 7.9, "nitrogen": 190, "phosphorus": 16, "potassium": 245 }
+    "regional_soil_index": {
+      "ph": 7.9,
+      "nitrogen": 190,
+      "phosphorus": 16,
+      "potassium": 245
+    }
+  },
+  {
+    "plot_id": "MH-NSK-01",
+    "label": "Nashik Onion & Grape Belt (Maharashtra - Nashik)",
+    "state": "Maharashtra",
+    "region": "Nashik",
+    "lat": 19.9975,
+    "lon": 73.7898,
+    "regional_soil_index": {
+      "ph": 7.4,
+      "nitrogen": 240,
+      "phosphorus": 28,
+      "potassium": 320
+    }
+  },
+  {
+    "plot_id": "TS-WGL-01",
+    "label": "Warangal Cotton & Chilli Belt (Telangana - Warangal)",
+    "state": "Telangana",
+    "region": "Warangal",
+    "lat": 17.9689,
+    "lon": 79.5941,
+    "regional_soil_index": {
+      "ph": 7.6,
+      "nitrogen": 210,
+      "phosphorus": 24,
+      "potassium": 290
+    }
+  },
+  {
+    "plot_id": "PB-LDH-01",
+    "label": "Ludhiana Alluvial Plains (Punjab - Ludhiana)",
+    "state": "Punjab",
+    "region": "Ludhiana",
+    "lat": 30.901,
+    "lon": 75.8573,
+    "regional_soil_index": {
+      "ph": 7.5,
+      "nitrogen": 280,
+      "phosphorus": 35,
+      "potassium": 260
+    }
+  },
+  {
+    "plot_id": "TN-CBE-01",
+    "label": "Coimbatore Kongu Belt (Tamil Nadu - Coimbatore)",
+    "state": "Tamil Nadu",
+    "region": "Coimbatore",
+    "lat": 11.0168,
+    "lon": 76.9558,
+    "regional_soil_index": {
+      "ph": 7.2,
+      "nitrogen": 225,
+      "phosphorus": 26,
+      "potassium": 275
+    }
+  },
+  {
+    "plot_id": "MP-IND-01",
+    "label": "Indore Malwa Plateau (Madhya Pradesh - Indore)",
+    "state": "Madhya Pradesh",
+    "region": "Indore",
+    "lat": 22.7196,
+    "lon": 75.8577,
+    "regional_soil_index": {
+      "ph": 7.5,
+      "nitrogen": 230,
+      "phosphorus": 25,
+      "potassium": 310
+    }
+  },
+  {
+    "plot_id": "GJ-AMD-01",
+    "label": "Ahmedabad Sabarmati Belt (Gujarat - Ahmedabad)",
+    "state": "Gujarat",
+    "region": "Ahmedabad",
+    "lat": 23.0225,
+    "lon": 72.5714,
+    "regional_soil_index": {
+      "ph": 7.7,
+      "nitrogen": 215,
+      "phosphorus": 22,
+      "potassium": 285
+    }
+  },
+  {
+    "plot_id": "UP-LKO-01",
+    "label": "Lucknow Gangetic Plain (Uttar Pradesh - Lucknow)",
+    "state": "Uttar Pradesh",
+    "region": "Lucknow",
+    "lat": 26.8467,
+    "lon": 80.9462,
+    "regional_soil_index": {
+      "ph": 7.3,
+      "nitrogen": 260,
+      "phosphorus": 30,
+      "potassium": 250
+    }
+  },
+  {
+    "plot_id": "AP-GNT-01",
+    "label": "Guntur Krishna Delta (Andhra Pradesh - Guntur)",
+    "state": "Andhra Pradesh",
+    "region": "Guntur",
+    "lat": 16.3067,
+    "lon": 80.4365,
+    "regional_soil_index": {
+      "ph": 7.4,
+      "nitrogen": 235,
+      "phosphorus": 27,
+      "potassium": 305
+    }
+  },
+  {
+    "plot_id": "AR-ITN-01",
+    "label": "Itanagar Sub-Himalayan Plot (Arunachal Pradesh - Papum Pare)",
+    "state": "Arunachal Pradesh",
+    "region": "Papum Pare",
+    "lat": 27.0844,
+    "lon": 93.6053,
+    "regional_soil_index": {
+      "ph": 5.8,
+      "nitrogen": 260,
+      "phosphorus": 22,
+      "potassium": 210
+    }
+  },
+  {
+    "plot_id": "AS-GHY-01",
+    "label": "Kamrup Brahmaputra Valley (Assam - Kamrup)",
+    "state": "Assam",
+    "region": "Kamrup",
+    "lat": 26.1445,
+    "lon": 91.7362,
+    "regional_soil_index": {
+      "ph": 5.9,
+      "nitrogen": 270,
+      "phosphorus": 24,
+      "potassium": 220
+    }
+  },
+  {
+    "plot_id": "BR-PAT-01",
+    "label": "Patna Gangetic Alluvial Plot (Bihar - Patna)",
+    "state": "Bihar",
+    "region": "Patna",
+    "lat": 25.5941,
+    "lon": 85.1376,
+    "regional_soil_index": {
+      "ph": 7.2,
+      "nitrogen": 250,
+      "phosphorus": 28,
+      "potassium": 245
+    }
+  },
+  {
+    "plot_id": "CG-RPR-01",
+    "label": "Raipur Chhattisgarh Plains (Chhattisgarh - Raipur)",
+    "state": "Chhattisgarh",
+    "region": "Raipur",
+    "lat": 21.2514,
+    "lon": 81.6296,
+    "regional_soil_index": {
+      "ph": 6.7,
+      "nitrogen": 220,
+      "phosphorus": 21,
+      "potassium": 260
+    }
+  },
+  {
+    "plot_id": "GA-PJM-01",
+    "label": "North Goa Coastal Laterite Plot (Goa - North Goa)",
+    "state": "Goa",
+    "region": "North Goa",
+    "lat": 15.4909,
+    "lon": 73.8278,
+    "regional_soil_index": {
+      "ph": 6.1,
+      "nitrogen": 215,
+      "phosphorus": 20,
+      "potassium": 230
+    }
+  },
+  {
+    "plot_id": "HR-KNL-01",
+    "label": "Karnal Indo-Gangetic Belt (Haryana - Karnal)",
+    "state": "Haryana",
+    "region": "Karnal",
+    "lat": 29.6857,
+    "lon": 76.9905,
+    "regional_soil_index": {
+      "ph": 7.6,
+      "nitrogen": 275,
+      "phosphorus": 34,
+      "potassium": 265
+    }
+  },
+  {
+    "plot_id": "HP-SML-01",
+    "label": "Shimla Mid-Hill Orchard Plot (Himachal Pradesh - Shimla)",
+    "state": "Himachal Pradesh",
+    "region": "Shimla",
+    "lat": 31.1048,
+    "lon": 77.1734,
+    "regional_soil_index": {
+      "ph": 6.4,
+      "nitrogen": 245,
+      "phosphorus": 26,
+      "potassium": 240
+    }
+  },
+  {
+    "plot_id": "JH-RNC-01",
+    "label": "Ranchi Chota Nagpur Plateau (Jharkhand - Ranchi)",
+    "state": "Jharkhand",
+    "region": "Ranchi",
+    "lat": 23.3441,
+    "lon": 85.3096,
+    "regional_soil_index": {
+      "ph": 6.2,
+      "nitrogen": 210,
+      "phosphorus": 19,
+      "potassium": 225
+    }
+  },
+  {
+    "plot_id": "KA-DVG-01",
+    "label": "Davanagere Central Transition Plot (Karnataka - Davangere)",
+    "state": "Karnataka",
+    "region": "Davangere",
+    "lat": 14.4644,
+    "lon": 75.9218,
+    "regional_soil_index": {
+      "ph": 6.9,
+      "nitrogen": 230,
+      "phosphorus": 25,
+      "potassium": 280
+    }
+  },
+  {
+    "plot_id": "KL-PKD-01",
+    "label": "Palakkad Gap Agro Plot (Kerala - Palakkad)",
+    "state": "Kerala",
+    "region": "Palakkad",
+    "lat": 10.7867,
+    "lon": 76.6548,
+    "regional_soil_index": {
+      "ph": 6.0,
+      "nitrogen": 240,
+      "phosphorus": 23,
+      "potassium": 235
+    }
+  },
+  {
+    "plot_id": "MN-IMP-01",
+    "label": "Imphal Valley Alluvial Plot (Manipur - Imphal West)",
+    "state": "Manipur",
+    "region": "Imphal West",
+    "lat": 24.817,
+    "lon": 93.9368,
+    "regional_soil_index": {
+      "ph": 6.1,
+      "nitrogen": 255,
+      "phosphorus": 22,
+      "potassium": 215
+    }
+  },
+  {
+    "plot_id": "ML-SHL-01",
+    "label": "East Khasi Hills Terrace Plot (Meghalaya - East Khasi Hills)",
+    "state": "Meghalaya",
+    "region": "East Khasi Hills",
+    "lat": 25.5788,
+    "lon": 91.8933,
+    "regional_soil_index": {
+      "ph": 5.7,
+      "nitrogen": 250,
+      "phosphorus": 20,
+      "potassium": 205
+    }
+  },
+  {
+    "plot_id": "MZ-AIZ-01",
+    "label": "Aizawl Hill Slope Plot (Mizoram - Aizawl)",
+    "state": "Mizoram",
+    "region": "Aizawl",
+    "lat": 23.7271,
+    "lon": 92.7176,
+    "regional_soil_index": {
+      "ph": 5.8,
+      "nitrogen": 240,
+      "phosphorus": 19,
+      "potassium": 200
+    }
+  },
+  {
+    "plot_id": "NL-KHM-01",
+    "label": "Kohima Terrace Farming Plot (Nagaland - Kohima)",
+    "state": "Nagaland",
+    "region": "Kohima",
+    "lat": 25.6751,
+    "lon": 94.1086,
+    "regional_soil_index": {
+      "ph": 5.9,
+      "nitrogen": 245,
+      "phosphorus": 21,
+      "potassium": 210
+    }
+  },
+  {
+    "plot_id": "OD-CTC-01",
+    "label": "Cuttack Mahanadi Delta Plot (Odisha - Cuttack)",
+    "state": "Odisha",
+    "region": "Cuttack",
+    "lat": 20.4625,
+    "lon": 85.883,
+    "regional_soil_index": {
+      "ph": 6.5,
+      "nitrogen": 225,
+      "phosphorus": 22,
+      "potassium": 240
+    }
+  },
+  {
+    "plot_id": "RJ-JPR-01",
+    "label": "Jaipur Semi-Arid Plain (Rajasthan - Jaipur)",
+    "state": "Rajasthan",
+    "region": "Jaipur",
+    "lat": 26.9124,
+    "lon": 75.7873,
+    "regional_soil_index": {
+      "ph": 7.8,
+      "nitrogen": 195,
+      "phosphorus": 20,
+      "potassium": 270
+    }
+  },
+  {
+    "plot_id": "SK-GTK-01",
+    "label": "Gangtok Organic Hill Plot (Sikkim - Gangtok)",
+    "state": "Sikkim",
+    "region": "Gangtok",
+    "lat": 27.3314,
+    "lon": 88.6138,
+    "regional_soil_index": {
+      "ph": 5.8,
+      "nitrogen": 265,
+      "phosphorus": 24,
+      "potassium": 225
+    }
+  },
+  {
+    "plot_id": "TR-AGT-01",
+    "label": "Agartala Gomati Valley Plot (Tripura - West Tripura)",
+    "state": "Tripura",
+    "region": "West Tripura",
+    "lat": 23.8315,
+    "lon": 91.2868,
+    "regional_soil_index": {
+      "ph": 5.9,
+      "nitrogen": 235,
+      "phosphorus": 21,
+      "potassium": 215
+    }
+  },
+  {
+    "plot_id": "UK-DDN-01",
+    "label": "Dehradun Doon Valley Plot (Uttarakhand - Dehradun)",
+    "state": "Uttarakhand",
+    "region": "Dehradun",
+    "lat": 30.3165,
+    "lon": 78.0322,
+    "regional_soil_index": {
+      "ph": 6.8,
+      "nitrogen": 250,
+      "phosphorus": 27,
+      "potassium": 240
+    }
+  },
+  {
+    "plot_id": "WB-BWN-01",
+    "label": "Purba Bardhaman Rice-Veg Bowl (West Bengal - Purba Bardhaman)",
+    "state": "West Bengal",
+    "region": "Purba Bardhaman",
+    "lat": 23.2324,
+    "lon": 87.8615,
+    "regional_soil_index": {
+      "ph": 6.6,
+      "nitrogen": 255,
+      "phosphorus": 28,
+      "potassium": 250
+    }
   }
 ]

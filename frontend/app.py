@@ -30,6 +30,67 @@ st.set_page_config(
 )
 DATA = ROOT / "data"
 
+INDIAN_STATES = [
+    "Andhra Pradesh",
+    "Arunachal Pradesh",
+    "Assam",
+    "Bihar",
+    "Chhattisgarh",
+    "Goa",
+    "Gujarat",
+    "Haryana",
+    "Himachal Pradesh",
+    "Jharkhand",
+    "Karnataka",
+    "Kerala",
+    "Madhya Pradesh",
+    "Maharashtra",
+    "Manipur",
+    "Meghalaya",
+    "Mizoram",
+    "Nagaland",
+    "Odisha",
+    "Punjab",
+    "Rajasthan",
+    "Sikkim",
+    "Tamil Nadu",
+    "Telangana",
+    "Tripura",
+    "Uttar Pradesh",
+    "Uttarakhand",
+    "West Bengal",
+]
+
+STATE_BY_REGION_FALLBACK = {
+    "hassan": "Karnataka",
+    "davangere": "Karnataka",
+    "davanagere": "Karnataka",
+    "bengaluru": "Karnataka",
+    "bangalore": "Karnataka",
+    "mysuru": "Karnataka",
+    "mysore": "Karnataka",
+    "mandya": "Karnataka",
+    "chitradurga": "Karnataka",
+    "belagavi": "Karnataka",
+    "dharwad": "Karnataka",
+    "ballari": "Karnataka",
+    "kalaburagi": "Karnataka",
+    "chikkamagaluru": "Karnataka",
+    "dakshina kannada": "Karnataka",
+    "pune": "Maharashtra",
+    "nashik": "Maharashtra",
+    "nagpur": "Maharashtra",
+    "coimbatore": "Tamil Nadu",
+    "madurai": "Tamil Nadu",
+    "guntur": "Andhra Pradesh",
+    "warangal": "Telangana",
+    "ludhiana": "Punjab",
+    "jaipur": "Rajasthan",
+    "indore": "Madhya Pradesh",
+    "ahmedabad": "Gujarat",
+    "lucknow": "Uttar Pradesh",
+}
+
 
 @st.cache_data(show_spinner=False)
 def read_json(name: str):
@@ -123,6 +184,39 @@ def _norm_crop_key(val: str | None) -> str:
     return "".join(ch for ch in base.strip().lower() if ch.isalnum())
 
 
+def _infer_state(farm: dict) -> str:
+    if farm.get("state"):
+        return str(farm["state"]).strip()
+    reg = str(farm.get("region") or "").strip().lower()
+    if reg in STATE_BY_REGION_FALLBACK:
+        return STATE_BY_REGION_FALLBACK[reg]
+    pid = str(farm.get("plot_id") or "").strip().upper()
+    prefix_map = {
+        "KA-": "Karnataka",
+        "MH-": "Maharashtra",
+        "TN-": "Tamil Nadu",
+        "AP-": "Andhra Pradesh",
+        "TS-": "Telangana",
+        "TG-": "Telangana",
+        "PB-": "Punjab",
+        "RJ-": "Rajasthan",
+        "MP-": "Madhya Pradesh",
+        "GJ-": "Gujarat",
+        "UP-": "Uttar Pradesh",
+        "KL-": "Kerala",
+        "HR-": "Haryana",
+        "WB-": "West Bengal",
+        "OR-": "Odisha",
+        "OD-": "Odisha",
+        "BR-": "Bihar",
+        "CG-": "Chhattisgarh",
+    }
+    for pref, st_name in prefix_map.items():
+        if pid.startswith(pref):
+            return st_name
+    return "Karnataka"
+
+
 def _fmt_inr_compact(val: float | int | None) -> str:
     if val is None:
         return "Over budget"
@@ -162,10 +256,16 @@ def get_user_farms(user_id: int) -> list[dict]:
     return storage.get_farms(user_id)
 
 
+@st.cache_data(ttl=180, show_spinner=False)
+def _fetch_sidebar_probe_price(crop_name: str, state: str, refresh_nonce: int = 0) -> dict:
+    return fetch_live_mandi_price(crop_name, state=state, force_refresh=bool(refresh_nonce))
+
+
 def clear_runtime_caches() -> None:
     for fn_name in (
         "run_live_analysis",
         "_fetch_ledger_population_cached",
+        "_fetch_sidebar_probe_price",
         "_simulate_cached",
         "_explain_cached",
         "get_user_farms",
@@ -351,6 +451,9 @@ if not farms:
 
 active = next((f for f in farms if f["is_active"]), farms[0])
 
+if "farm_state_overrides" not in st.session_state:
+    st.session_state.farm_state_overrides = {}
+
 if "plan_values" not in st.session_state:
     sc = SAMPLE.get("constraints", {})
     st.session_state.plan_values = {
@@ -414,8 +517,13 @@ def build_live_state(
     active_farm: dict, plan_vals: dict, force_refresh: bool = False
 ) -> tuple[dict, list[dict], list[dict], bool, str]:
     """Run live Step 1-2 + Step 3 pipeline, falling back to sample data if needed."""
+    resolved_state = (
+        st.session_state.farm_state_overrides.get(active_farm["plot_id"])
+        or _infer_state(active_farm)
+    )
     plot_input = {
         "plot_id": active_farm["plot_id"],
+        "state": resolved_state,
         "region": active_farm["region"],
         "area_acres": float(plan_vals["area"]),
         "water_availability": plan_vals["water"].lower(),
@@ -491,6 +599,8 @@ def build_live_state(
             real_flags = [
                 f for f in ((c.get("risk_flags") or r_info.get("risk_flags")) or []) if f != "low_risk"
             ]
+            if float(cost_val or 0.0) > float(plan_vals.get("budget") or 0.0) and "exceeds_budget" not in real_flags:
+                real_flags.append("exceeds_budget")
 
             profit_val = r_info.get("expected_return_or_profit")
             if profit_val is None:
@@ -578,6 +688,7 @@ def build_live_state(
         fallback = dict(SAMPLE)
         fallback["plot_id"] = active_farm["plot_id"]
         fallback["region"] = active_farm["region"]
+        fallback["state"] = resolved_state
         fallback["constraints"] = {
             "area_acres": plan_vals["area"],
             "budget_inr": plan_vals["budget"],
@@ -623,10 +734,15 @@ do_force = bool(st.session_state.force_market_refresh)
 analysis, crops, ranked_crops, is_live, live_error = build_live_state(active, plan, force_refresh=do_force)
 weather = analysis.get("weather_climate") or {}
 region = analysis.get("region") or active["region"]
-state_name = (analysis.get("location") or {}).get("state") or analysis.get("state") or "Karnataka"
+state_name = (
+    st.session_state.farm_state_overrides.get(active["plot_id"])
+    or (analysis.get("location") or {}).get("state")
+    or analysis.get("state")
+    or _infer_state(active)
+)
 plot_label = active["label"]
 state_sig = (
-    f"{active['plot_id']}|{region}|{plan['season']}|{plan['water']}|"
+    f"{active['plot_id']}|{state_name}|{region}|{plan['season']}|{plan['water']}|"
     f"{float(plan['area']):.2f}|{float(plan['budget']):.0f}"
 )
 
@@ -682,7 +798,7 @@ with st.sidebar:
         st.rerun()
 
     probe_crop = ranked_crops[0]["crop_name"] if ranked_crops else "Onion"
-    sample_price = fetch_live_mandi_price(probe_crop, state=state_name, force_refresh=do_force)
+    sample_price = _fetch_sidebar_probe_price(probe_crop, state=state_name, refresh_nonce=1 if do_force else 0)
     st.session_state.force_market_refresh = False
 
     stale_tag = " · STALE" if sample_price.get("is_stale") else ""
@@ -769,8 +885,10 @@ def crop_df(include_unranked: bool = True) -> pd.DataFrame:
             expected_q = round((sum(c["yield_range"]) / 2.0) * float(plan["area"]), 1)
 
         est_cost = int(c.get("estimated_cost_inr") or 0)
-        live_price = float(c.get("live_price_per_quintal_inr") or 0.0)
+        live_price = float(c.get("live_price_per_quintal_inr") or c.get("price_per_quintal_inr") or 0.0)
         profit_raw = c.get("expected_return_or_profit")
+        if profit_raw is None:
+            profit_raw = c.get("expected_net_profit_inr")
         if profit_raw is None and expected_q is not None and live_price > 0:
             profit_raw = round((live_price * float(expected_q)) - est_cost)
 
@@ -834,6 +952,7 @@ def _explain_cached(sig: str, crop_name: str, crop_json: str, sim_json: str, ana
 def get_crop_explanation(crop: dict) -> dict:
     light_analysis = {
         "plot_id": analysis.get("plot_id"),
+        "state": state_name,
         "region": region,
         "constraints": analysis.get("constraints") or {},
         "weather_climate": weather,
@@ -956,13 +1075,13 @@ if page == "Overview":
         if weather.get("soil_moisture_top_pct") is not None:
             ground_txt = f" · Soil moisture {weather['soil_moisture_top_pct']}% · ET₀ {weather.get('et0_mm_day', '—')} mm/d"
         st.caption(
-            f"LIVE WEATHER ({region}) · Avg temp {weather.get('avg_temp_c', '—')}°C · "
+            f"LIVE WEATHER ({region}, {state_name}) · Avg temp {weather.get('avg_temp_c', '—')}°C · "
             f"7-day max {weather.get('max_temp_7d_c', '—')}°C · Forecast rain {weather.get('forecast_rain_mm', '—')} mm{ground_txt} · {flags_txt}"
         )
 
     a, b, c = st.columns(3)
     with a:
-        st.metric("Selected farm", plot_label, region)
+        st.metric("Selected farm", plot_label, f"{region}, {state_name}")
     with b:
         st.metric("Growing season", plan["season"], f"Water: {plan['water']}")
     with c:
@@ -994,7 +1113,7 @@ if page == "Overview":
         lat_val = active.get("lat") if active.get("lat") is not None else coords.get("lat")
         lon_val = active.get("lon") if active.get("lon") is not None else coords.get("lon")
         if lat_val is not None and lon_val is not None:
-            mapdf = pd.DataFrame([{"Farm": plot_label, "Latitude": lat_val, "Longitude": lon_val, "Region": region}])
+            mapdf = pd.DataFrame([{"Farm": plot_label, "Latitude": lat_val, "Longitude": lon_val, "Region": f"{region}, {state_name}"}])
             fig = px.scatter_mapbox(
                 mapdf, lat="Latitude", lon="Longitude", hover_name="Farm", hover_data=["Region"], zoom=9, height=340
             )
@@ -1049,14 +1168,15 @@ if page == "Overview":
 
 # ---------- My Farms ----------
 elif page == "My Farms":
-    header("FARM MANAGEMENT", "My farms & plots", "Add, select and maintain your local farm records.")
+    header("FARM MANAGEMENT", "My farms & plots", "Add, select and maintain your Pan-India farm records.")
     st.write(f"**{len(farms)} saved plot(s)**")
     for farm in farms:
+        farm_state = st.session_state.farm_state_overrides.get(farm["plot_id"]) or _infer_state(farm)
         with st.container(border=True):
             x, y, z = st.columns([3, 1, 1])
             with x:
                 st.markdown(f"**{farm['label']}**  {'🟢 Active' if farm['is_active'] else ''}")
-                st.caption(f"{farm['plot_id']} · {farm['region']} · {farm['area_acres']:g} acres")
+                st.caption(f"{farm['plot_id']} · {farm['region']}, {farm_state} · {farm['area_acres']:g} acres")
                 st.caption(
                     f"Coordinates: {farm['lat'] if farm['lat'] is not None else '—'}, "
                     f"{farm['lon'] if farm['lon'] is not None else '—'} · Soil pH: {farm['soil_ph'] if farm['soil_ph'] is not None else '—'}"
@@ -1072,17 +1192,35 @@ elif page == "My Farms":
                     clear_runtime_caches()
                     st.rerun()
 
-    section("Add a farm plot", "Use a supplied preset or enter a farmer-managed plot.")
+    section("Add a farm plot", "Use a supplied preset or select Custom plot for any state and district across India.")
+    preset_names = [p.get("label", p.get("plot_id")) for p in PLOT_PRESETS]
+    preset_choice = st.selectbox("Start from a supplied preset", ["Custom plot"] + preset_names, key="add_farm_preset")
+    is_custom_plot = preset_choice == "Custom plot"
+    preset = {} if is_custom_plot else next((p for p in PLOT_PRESETS if p.get("label") == preset_choice), {})
+    psoil = preset.get("regional_soil_index", {})
+    default_state = "Karnataka" if is_custom_plot else _infer_state(preset)
+    default_state_idx = INDIAN_STATES.index(default_state) if default_state in INDIAN_STATES else 10
+
     with st.form("add_farm", clear_on_submit=True):
-        preset_names = [p.get("label", p.get("plot_id")) for p in PLOT_PRESETS]
-        preset_choice = st.selectbox("Start from a supplied preset", ["Custom plot"] + preset_names)
-        preset = next((p for p in PLOT_PRESETS if p.get("label") == preset_choice), {})
-        psoil = preset.get("regional_soil_index", {})
         col1, col2 = st.columns(2)
-        label = col1.text_input("Plot name", value=preset.get("label", ""))
-        plotid = col2.text_input("Plot ID", value=preset.get("plot_id", ""))
-        region_in = col1.text_input("Region / district", value=preset.get("region", ""))
-        area_in = col2.number_input(
+        label = col1.text_input(
+            "Plot name",
+            value="" if is_custom_plot else preset.get("label", ""),
+            placeholder="e.g., Nashik Onion & Grape Plot",
+        )
+        plotid = col2.text_input(
+            "Plot ID",
+            value="" if is_custom_plot else preset.get("plot_id", ""),
+            placeholder="e.g., MH-NSK-01",
+        )
+        col1, col2, col3 = st.columns(3)
+        state_in = col1.selectbox("State (Pan-India)", INDIAN_STATES, index=default_state_idx)
+        region_in = col2.text_input(
+            "District / Region",
+            value="" if is_custom_plot else preset.get("region", ""),
+            placeholder="e.g., Nashik, Warangal, Ludhiana, Davangere",
+        )
+        area_in = col3.number_input(
             "Area (acres)",
             min_value=0.1,
             max_value=100000.0,
@@ -1103,26 +1241,31 @@ elif page == "My Farms":
         save = st.form_submit_button("Save plot", type="primary", use_container_width=True)
     if save:
         if not label.strip() or not plotid.strip() or not region_in.strip():
-            st.error("Plot name, plot ID and region are required.")
+            st.error("Plot name, plot ID and district/region are required.")
         else:
-            storage.save_farm(
-                uid,
-                {
-                    "plot_id": plotid.strip(),
-                    "label": label.strip(),
-                    "region": region_in.strip(),
-                    "lat": lat or None,
-                    "lon": lon or None,
-                    "area_acres": area_in,
-                    "soil_ph": ph or None,
-                    "nitrogen": nitrogen or None,
-                    "phosphorus": phosphorus or None,
-                    "potassium": potassium or None,
-                    "notes": notes,
-                },
-            )
+            clean_pid = plotid.strip()
+            st.session_state.farm_state_overrides[clean_pid] = state_in
+            farm_payload = {
+                "plot_id": clean_pid,
+                "label": label.strip(),
+                "region": region_in.strip(),
+                "state": state_in,
+                "lat": lat or None,
+                "lon": lon or None,
+                "area_acres": area_in,
+                "soil_ph": ph or None,
+                "nitrogen": nitrogen or None,
+                "phosphorus": phosphorus or None,
+                "potassium": potassium or None,
+                "notes": notes,
+            }
+            try:
+                storage.save_farm(uid, farm_payload)
+            except TypeError:
+                farm_payload.pop("state", None)
+                storage.save_farm(uid, farm_payload)
             clear_runtime_caches()
-            st.success("Farm saved and set as active.")
+            st.success(f"Farm saved ({region_in.strip()}, {state_in}) and set as active.")
             st.rerun()
 
 
@@ -1133,6 +1276,12 @@ elif page == "Crop Planning":
         "Crop planning workspace",
         "Update plot constraints to recalculate weather, fit scores and regional ledger profit.",
     )
+<<<<<<< HEAD
+=======
+    st.info("Saving planning inputs immediately updates live Step 1–2 agronomic fit and Step 3 ledger rankings across all pages.")
+    season_options = ["Kharif", "Rabi", "Summer", "Zaid"]
+    cur_season = plan["season"] if plan["season"] in season_options else "Rabi"
+>>>>>>> bff49ee (chore: save existing agrotrace-ai changes)
     with st.form("planning_form"):
         labels = {f["label"]: f for f in farms}
         selected_label = st.selectbox(
@@ -1147,7 +1296,7 @@ elif page == "Crop Planning":
         )
         col1, col2 = st.columns(2)
         water = col1.selectbox("Water availability", ["Low", "Medium", "High"], index=["Low", "Medium", "High"].index(plan["water"]))
-        season = col2.selectbox("Growing season", ["Kharif", "Rabi", "Summer"], index=["Kharif", "Rabi", "Summer"].index(plan["season"]))
+        season = col2.selectbox("Growing season", season_options, index=season_options.index(cur_season))
         notes = st.text_area(
             "Additional field notes",
             value=plan.get("notes", ""),
@@ -1383,8 +1532,9 @@ elif page == "Recommendations":
                         f"Yield: {yield_disp} · "
                         f"Planted: {pop_disp}"
                     )
-                    if crop.get("why_ranked"):
-                        st.caption(crop["why_ranked"])
+                    why = str(crop.get("why_ranked") or "").strip()
+                    if why and "fit 0%" not in why.lower() and "fallback rank" not in why.lower():
+                        st.caption(why)
 
                     with st.expander("Why is this crop recommended? (Agnes AI + What-If)"):
                         explanation = get_crop_explanation(crop)
@@ -1645,7 +1795,7 @@ elif page == "Regional Insights":
         "Regional supply & oversupply simulator",
         "Explore regional mandi saturation and test what happens if neighboring farms plant the same crop.",
     )
-    st.metric("Selected region", region)
+    st.metric("Selected region", f"{region}, {state_name}")
 
     ledger_rows = []
     for c in crops:
@@ -1670,6 +1820,7 @@ elif page == "Regional Insights":
         )
         light_analysis = {
             "plot_id": analysis.get("plot_id"),
+            "state": state_name,
             "region": region,
             "constraints": analysis.get("constraints") or {},
             "step3_ranked_crops": ranked_crops,
@@ -1713,6 +1864,7 @@ elif page == "Agnes AI":
         if crop:
             light_analysis = {
                 "plot_id": analysis.get("plot_id"),
+                "state": state_name,
                 "region": region,
                 "constraints": analysis.get("constraints") or {},
                 "step3_ranked_crops": ranked_crops,
@@ -1741,7 +1893,7 @@ elif page == "Agnes AI":
 
         if "weather" in q or "rain" in q or "temp" in q or "soil" in q:
             return (
-                f"Live weather & ground signals for **{region}**: avg temp **{weather.get('avg_temp_c', '—')}°C**, "
+                f"Live weather & ground signals for **{region}, {state_name}**: avg temp **{weather.get('avg_temp_c', '—')}°C**, "
                 f"7-day max **{weather.get('max_temp_7d_c', '—')}°C**, forecast rain **{weather.get('forecast_rain_mm', '—')} mm**, "
                 f"topsoil moisture **{weather.get('soil_moisture_top_pct', '—')}%**, ET₀ **{weather.get('et0_mm_day', '—')} mm/day**. "
                 f"Flags: {', '.join(weather.get('climate_flags') or []) or 'None'}."
@@ -1888,4 +2040,4 @@ else:
             st.caption(body)
 
 st.divider()
-st.caption("AGROTRACE AI · FARMER-FIRST DECISION SUPPORT · END-TO-END PROTOTYPE")
+st.caption("AGROTRACE AI · FARMER-FIRST DECISION SUPPORT")

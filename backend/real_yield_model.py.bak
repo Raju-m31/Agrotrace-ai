@@ -1,0 +1,411 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+MODEL_DIR = ROOT / "models" / "real_yield_v1"
+MODEL_JSON_PATH = MODEL_DIR / "model.json"
+META_JSON_PATH = MODEL_DIR / "meta.json"
+LAGS_PARQUET_PATH = MODEL_DIR / "latest_lags.parquet"
+
+_MODEL_CACHE: Dict[str, Any] = {
+    "loaded": False,
+    "path": None,
+    "estimator": None,
+    "meta": {},
+}
+
+
+def _load_meta(meta_path: Path = META_JSON_PATH) -> Dict[str, Any]:
+    if not meta_path.exists():
+        return {}
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _load_model(model_path: Path = MODEL_JSON_PATH) -> tuple[Any, Dict[str, Any]]:
+    resolved = str(model_path.resolve())
+    if _MODEL_CACHE["loaded"] and _MODEL_CACHE.get("path") == resolved:
+        return _MODEL_CACHE["estimator"], _MODEL_CACHE["meta"]
+
+    meta = _load_meta(model_path.parent / "meta.json")
+    estimator = None
+
+    if model_path.exists():
+        try:
+            import xgboost as xgb
+
+            reg = xgb.XGBRegressor(n_jobs=1)
+            reg.load_model(str(model_path))
+            estimator = reg
+        except Exception:
+            try:
+                import xgboost as xgb
+
+                booster = xgb.Booster()
+                booster.load_model(str(model_path))
+                booster.set_param({"nthread": 1})
+                estimator = booster
+            except Exception:
+                estimator = None
+
+    _MODEL_CACHE.update(
+        {
+            "loaded": True,
+            "path": resolved,
+            "estimator": estimator,
+            "meta": meta,
+        }
+    )
+    return estimator, meta
+
+
+def _resolve_feature_names(estimator: Any, meta: Dict[str, Any]) -> Optional[List[str]]:
+    meta_names = meta.get("feature_names")
+    if isinstance(meta_names, (list, tuple)) and len(meta_names) > 0:
+        return [str(c) for c in meta_names]
+
+    est_names = getattr(estimator, "feature_names_in_", None)
+    if est_names is not None:
+        try:
+            names = list(est_names)
+            if len(names) > 0:
+                return [str(c) for c in names]
+        except Exception:
+            pass
+
+    if hasattr(estimator, "get_booster"):
+        try:
+            booster_names = estimator.get_booster().feature_names
+            if booster_names:
+                return [str(c) for c in booster_names]
+        except Exception:
+            pass
+
+    return None
+
+
+def _known_categories_for_col(
+    col: str,
+    series: pd.Series,
+    meta: Dict[str, Any],
+) -> Optional[List[str]]:
+    cat_map = meta.get("categorical_values") or meta.get("categories") or {}
+    if isinstance(cat_map, dict) and col in cat_map and isinstance(cat_map[col], list):
+        return [str(v) for v in cat_map[col]]
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        return [str(v) for v in series.dtype.categories]
+    return None
+
+
+def _sanitize_features(
+    features: pd.DataFrame,
+    meta: Dict[str, Any],
+    feature_names: Optional[Sequence[str]] = None,
+) -> pd.DataFrame:
+    df = features.copy()
+
+    if feature_names is not None and len(feature_names) > 0:
+        for col in feature_names:
+            if col not in df.columns:
+                df[col] = np.nan
+        ordered = [c for c in feature_names if c in df.columns]
+        extra = [c for c in df.columns if c not in ordered]
+        df = df[ordered + extra]
+
+    for col in df.columns:
+        s = df[col]
+        known = _known_categories_for_col(col, s, meta)
+        if known is not None and len(known) > 0:
+            known_set = set(known)
+            fallback_cat = (
+                "Other"
+                if "Other" in known_set
+                else ("other" if "other" in known_set else known[0])
+            )
+            mapped = s.map(
+                lambda v: fallback_cat if pd.isna(v) or str(v) not in known_set else str(v)
+            )
+            df[col] = pd.Categorical(mapped, categories=known)
+        elif s.dtype == object or str(s.dtype).startswith("string"):
+            df[col] = s.fillna("Other").astype("category")
+
+    return df
+
+
+def _build_row(
+    crop_name: str,
+    region: Optional[str],
+    state: str,
+    state_name: Optional[str],
+    season: str,
+    area_acres: float,
+    rainfall_mm: float,
+    temp_c: float,
+    soil_ph: float,
+    fallback_yield_t_ha: float,
+    kwargs: Dict[str, Any],
+) -> Dict[str, Any]:
+    resolved_region = str(
+        region
+        or kwargs.get("district")
+        or kwargs.get("district_name")
+        or kwargs.get("region_name")
+        or "Karnataka"
+    ).strip()
+    resolved_state = str(state_name or kwargs.get("state") or state or "Karnataka").strip()
+    return {
+        "crop": crop_name,
+        "crop_name": crop_name,
+        "region": resolved_region,
+        "district": resolved_region,
+        "state": resolved_state,
+        "state_name": resolved_state,
+        "season": season,
+        "area_acres": float(area_acres or 1.0),
+        "rainfall_mm": float(rainfall_mm or 0.0),
+        "temp_c": float(temp_c or 26.0),
+        "soil_ph": float(soil_ph or 6.8),
+        "fallback_yield_t_ha": max(float(fallback_yield_t_ha or 2.0), 0.1),
+    }
+
+
+
+def _safe_categorical_series(series, known_categories):
+    import pandas as pd
+
+    known = [str(x).strip() for x in (known_categories or []) if str(x).strip()]
+    known_map = {k.lower(): k for k in known}
+
+    def _map_val(v):
+        if v is None or (isinstance(v, float) and pd.isna(v)):
+            return pd.NA
+        s = str(v).strip()
+        if not s or s.lower() in {"nan", "none", "null", "unknown"}:
+            return pd.NA
+        if s in known:
+            return s
+        low = s.lower()
+        if low in known_map:
+            return known_map[low]
+        aliases = {
+            "davangere": "Davanagere",
+            "bengaluru": "Bangalore",
+            "mysuru": "Mysore",
+        }
+        aliased = aliases.get(low)
+        if aliased and aliased in known:
+            return aliased
+        return pd.NA
+
+    mapped = [_map_val(v) for v in series]
+    if known:
+        dtype = pd.CategoricalDtype(categories=known, ordered=False)
+        return pd.Categorical(mapped, dtype=dtype)
+    return pd.Series(mapped, dtype="category")
+
+
+def _extract_booster_categories(estimator, feature_names):
+    import json
+    import pandas as pd
+
+    cats_by_col = {}
+    try:
+        booster = estimator.get_booster()
+        raw_json = booster.save_raw("json")
+        if isinstance(raw_json, (bytes, bytearray)):
+            raw_json = raw_json.decode("utf-8", errors="ignore")
+        cfg = json.loads(raw_json)
+        model_cfg = cfg.get("learner", {}).get("gradient_booster", {}).get("model", {})
+        attrs = model_cfg.get("attributes", {}) or {}
+        for k, v in attrs.items():
+            if "cat" in str(k).lower():
+                try:
+                    parsed = json.loads(v) if isinstance(v, str) else v
+                    if isinstance(parsed, dict):
+                        for col, vals in parsed.items():
+                            if isinstance(vals, list):
+                                cats_by_col[col] = [str(x) for x in vals]
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+    if LAGS_PARQUET_PATH.exists():
+        try:
+            lags_df = pd.read_parquet(LAGS_PARQUET_PATH)
+            for col in ("state_name", "district_name", "crop_name", "season"):
+                if col not in cats_by_col and col in lags_df.columns:
+                    vals = (
+                        lags_df[col]
+                        .dropna()
+                        .astype(str)
+                        .str.strip()
+                        .loc[lambda s: s != ""]
+                        .unique()
+                        .tolist()
+                    )
+                    if vals:
+                        cats_by_col[col] = sorted(set(vals))
+        except Exception:
+            pass
+
+    if feature_names:
+        cats_by_col = {k: v for k, v in cats_by_col.items() if k in set(feature_names)}
+    return cats_by_col
+
+
+def _prepare_xgb_predict_df(df, feature_names, estimator=None):
+    import pandas as pd
+
+    work = df.copy()
+    if feature_names:
+        for col in feature_names:
+            if col not in work.columns:
+                work[col] = pd.NA
+        work = work[list(feature_names)]
+
+    cats_by_col = _extract_booster_categories(estimator, feature_names) if estimator is not None else {}
+    cat_cols = {"state_name", "district_name", "crop_name", "season"}
+
+    for col in work.columns:
+        s = work[col]
+        dtype_name = str(s.dtype).lower()
+        if col in cat_cols or "str" in dtype_name or dtype_name == "object" or "cat" in dtype_name:
+            work[col] = _safe_categorical_series(s, cats_by_col.get(col))
+        elif col == "crop_type":
+            work[col] = pd.to_numeric(s, errors="coerce").fillna(0.0).astype("float64")
+        else:
+            work[col] = pd.to_numeric(s, errors="coerce").astype("float64")
+    return work
+
+
+def predict_yield_t_ha_batch(
+    rows: List[Dict[str, Any]],
+    model_path: Path = MODEL_JSON_PATH,
+) -> List[Dict[str, Any]]:
+    if not rows:
+        return []
+
+    estimator, meta = _load_model(model_path)
+    fallbacks = [max(float(r.get("fallback_yield_t_ha") or 2.0), 0.1) for r in rows]
+
+    if estimator is None:
+        return [
+            {
+                "yield_t_ha": round(fb, 3),
+                "source": "baseline_fallback",
+                "crop_name": r.get("crop_name", "Crop"),
+            }
+            for r, fb in zip(rows, fallbacks)
+        ]
+
+    df = pd.DataFrame(rows)
+    feature_names = _resolve_feature_names(estimator, meta)
+    safe_df = _sanitize_features(df, meta, feature_names=feature_names)
+    safe_df = _prepare_xgb_predict_df(safe_df, feature_names, estimator=estimator)
+
+    try:
+        preds = estimator.predict(safe_df)
+    except Exception:
+        return [
+            {
+                "yield_t_ha": round(fb, 3),
+                "source": "baseline_fallback",
+                "crop_name": r.get("crop_name", "Crop"),
+            }
+            for r, fb in zip(rows, fallbacks)
+        ]
+
+    results: List[Dict[str, Any]] = []
+    for r, fb, raw_val in zip(rows, fallbacks, preds):
+        val = float(raw_val)
+        if np.isnan(val) or np.isinf(val) or val < 0:
+            val = fb
+            src = "baseline_fallback"
+        else:
+            src = "xgboost_real_yield_v1"
+        results.append(
+            {
+                "yield_t_ha": round(val, 3),
+                "source": src,
+                "crop_name": r.get("crop_name", "Crop"),
+            }
+        )
+    return results
+
+
+def predict_yield_t_ha(
+    crop_name: str = "Crop",
+    region: Optional[str] = None,
+    state: str = "Karnataka",
+    state_name: Optional[str] = None,
+    season: str = "Rabi",
+    area_acres: float = 1.0,
+    rainfall_mm: float = 40.0,
+    temp_c: float = 26.0,
+    soil_ph: float = 6.8,
+    fallback_yield_t_ha: float = 2.0,
+    model_path: Path = MODEL_JSON_PATH,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    row = _build_row(
+        crop_name=crop_name,
+        region=region,
+        state=state,
+        state_name=state_name,
+        season=season,
+        area_acres=area_acres,
+        rainfall_mm=rainfall_mm,
+        temp_c=temp_c,
+        soil_ph=soil_ph,
+        fallback_yield_t_ha=fallback_yield_t_ha,
+        kwargs=kwargs,
+    )
+    return predict_yield_t_ha_batch([row], model_path=model_path)[0]
+
+
+def predict_yield_quintals(
+    crop_name: str = "Crop",
+    region: Optional[str] = None,
+    area_acres: float = 1.0,
+    state: str = "Karnataka",
+    state_name: Optional[str] = None,
+    season: str = "Rabi",
+    rainfall_mm: float = 40.0,
+    temp_c: float = 26.0,
+    soil_ph: float = 6.8,
+    fallback_yield_t_ha: float = 2.0,
+    model_path: Path = MODEL_JSON_PATH,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    res = predict_yield_t_ha(
+        crop_name=crop_name,
+        region=region,
+        state=state,
+        state_name=state_name,
+        season=season,
+        area_acres=area_acres,
+        rainfall_mm=rainfall_mm,
+        temp_c=temp_c,
+        soil_ph=soil_ph,
+        fallback_yield_t_ha=fallback_yield_t_ha,
+        model_path=model_path,
+        **kwargs,
+    )
+    acres = max(float(area_acres or 1.0), 0.0)
+    hectares = acres * 0.404686
+    yield_q_per_ha = float(res["yield_t_ha"]) * 10.0
+    return {
+        **res,
+        "yield_q_per_ha": round(yield_q_per_ha, 2),
+        "total_quintals": round(yield_q_per_ha * hectares, 2),
+    }

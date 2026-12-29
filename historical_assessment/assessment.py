@@ -193,7 +193,11 @@ def render(analysis=None, crops=None, region=None, area_acres=None, *, state=Non
     st.divider()
     st.subheader("3. Estimated profitability — historical scenarios")
     if result["scenarios"]:
-        st.dataframe(pd.DataFrame(result["scenarios"]), hide_index=True, use_container_width=True)
+        _scen_df = pd.DataFrame(result["scenarios"])
+        st.dataframe(_scen_df, hide_index=True, use_container_width=True)
+        if not _scen_df.empty and _scen_df["Price (?/q)"].nunique() == 1:
+            _n = result.get("sample_count") or result.get("n_samples") or "recorded"
+            st.caption(f"Uniform historical price: all {_n} mandi arrivals for this exact district and harvest month traded at ?{_scen_df['Price (?/q)'].iloc[0]:,.0f}/q.")
     else:
         st.info("Unavailable: matching harvest-month prices, expected yield and documented or user-entered cost are required.")
     st.divider()

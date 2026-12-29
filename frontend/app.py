@@ -1,4 +1,6 @@
 from __future__ import annotations
+from historical_assessment import render as render_historical_assessment
+
 
 import json
 import sys
@@ -746,7 +748,7 @@ PAGES = [
     "Regional Insights",
     "Agnes AI",
     "Crop Growing Handbook",
-    "Mandi Cache",
+    "Crop Assessment", "Mandi Cache",
     "Decision History",
     "Settings",
     "About",
@@ -760,6 +762,7 @@ ICONS = {
     "Regional Insights": "⌁",
     "Agnes AI": "✧",
     "Crop Growing Handbook": "🌱",
+    "Crop Assessment": "??",
     "Mandi Cache": "??",
     "Decision History": "◷",
     "Settings": "⚙",
@@ -2057,6 +2060,36 @@ elif page == "Settings":
     st.metric("Saved planning records", len(storage.get_plans(uid)))
     st.metric("Saved decisions", len(storage.get_decisions(uid)))
 
+
+# ---------- Crop Assessment ----------
+elif page == "Crop Assessment":
+    _hist_analysis = locals().get("analysis") or st.session_state.get("analysis")
+    _hist_crops = (
+        locals().get("crops")
+        or locals().get("merged")
+        or locals().get("ranked_crops")
+        or st.session_state.get("ranked_crops")
+        or []
+    )
+    _hist_region = (
+        locals().get("region")
+        or (locals["plan_vals"].get("region") if "plan_vals" in locals() and isinstance(locals["plan_vals"], dict) else None)
+        or "Davangere"
+    )
+    _hist_area = float(
+        (locals["plan_vals"].get("area") if "plan_vals" in locals() and isinstance(locals["plan_vals"], dict) else None)
+        or locals().get("area_acres")
+        or 1.0
+    )
+    try:
+        render_historical_assessment(
+            analysis=_hist_analysis,
+            crops=_hist_crops,
+            region=_hist_region,
+            area_acres=_hist_area,
+        )
+    except Exception as _hist_err:
+        st.warning(f"Historical assessment could not render: {_hist_err}")
 
 # ---------- Mandi Cache ----------
 elif page == "Mandi Cache":

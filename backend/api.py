@@ -120,12 +120,11 @@ def post_simulate(req: SimulateRequest) -> Dict[str, Any]:
 def post_approve(req: ApproveRequest) -> Dict[str, Any]:
     try:
         return approve_crop(
-            crop_id=req.crop_id,
+            crop_name=req.crop_id,
             plot_id=req.plot_id,
             region=req.region,
             area_acres=req.area_acres,
-            sync_supabase=req.sync_supabase,
-            db=req.db_path,
+            db=req.db_path or "data/ledger.db",
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"approve failed: {exc}") from exc

@@ -476,35 +476,72 @@ def run_live_analysis(plot_input_json: str, refresh_nonce: int = 0) -> dict:
 
 @st.cache_data(ttl=60, show_spinner=False)
 def _fetch_ledger_population_cached(region: str, keys_tuple: tuple[str, ...]) -> dict[str, tuple[float, float, float]]:
+    import sqlite3, pathlib
+    from backend.step3_ledger import connect as connect_ledger
+
     pop_map: dict[str, tuple[float, float, float]] = {}
     if not keys_tuple:
         return pop_map
-    con = None
-    try:
-        con = connect_ledger()
+
+    tail = (region or "").split("-")[-1].strip().lower()
+
+    def _read_db(con):
+        con.row_factory = sqlite3.Row
         region_rows = con.execute(
-            "SELECT crop, planted, capacity FROM ledger WHERE LOWER(region)=LOWER(?)",
-            (region,),
+            "SELECT crop, planted, capacity FROM ledger WHERE LOWER(region)=LOWER(?) OR LOWER(region) LIKE ?",
+            (region, f"%{tail}%"),
         ).fetchall()
         global_rows = con.execute("SELECT crop, planted, capacity FROM ledger").fetchall()
 
-        by_region = {_norm_crop_key(r["crop"]): r for r in region_rows if r["crop"]}
-        by_global = {_norm_crop_key(r["crop"]): r for r in global_rows if r["crop"]}
+        def _index(rows):
+            idx = {}
+            for r in rows:
+                k = _norm_crop_key(r["crop"])
+                cap = float(r["capacity"] or 0.0)
+                if k and cap > 0 and k not in idx:
+                    idx[k] = r
+            return idx
 
+        by_region = _index(region_rows)
+        by_global = _index(global_rows)
+        out = {}
         for key in keys_tuple:
-            if not key or key in pop_map:
+            if not key:
                 continue
             row = by_region.get(key) or by_global.get(key)
-            if row is not None and row["capacity"] and float(row["capacity"]) > 0:
+            if row is not None:
                 planted = float(row["planted"] or 0.0)
                 cap = float(row["capacity"])
-                sat = round((planted / cap) * 100.0, 1)
-                pop_map[key] = (planted, cap, sat)
-    except Exception:
-        pass
+                out[key] = (planted, cap, round((planted / cap) * 100.0, 1))
+        return out
+
+    con = None
+    try:
+        con = connect_ledger()
+        pop_map = _read_db(con)
+    except Exception as exc:
+        print(f"[ledger_population] primary warning: {exc}")
     finally:
         if con is not None:
             con.close()
+
+    fallback_path = pathlib.Path("data/regional_ledger.db")
+    if fallback_path.exists():
+        fcon = None
+        try:
+            fcon = sqlite3.connect(fallback_path)
+            fb_map = _read_db(fcon)
+            for key in keys_tuple:
+                cur = pop_map.get(key)
+                fb = fb_map.get(key)
+                if fb and fb[0] > 0.0 and (cur is None or cur[0] == 0.0):
+                    pop_map[key] = fb
+        except Exception as exc:
+            print(f"[ledger_population] fallback warning: {exc}")
+        finally:
+            if fcon is not None:
+                fcon.close()
+
     return pop_map
 
 
@@ -675,9 +712,11 @@ def build_live_state(
             if (
                 m.get("current_acres") is None
                 and m.get("max_acres") is None
-                and m.get("saturation_pct") == 0.0
+                and m.get("saturation_pct") is None
             ):
-                m["saturation_pct"] = None
+                m["saturation_pct"] = 0.0
+                if m.get("saturation_status") in (None, "", "n/a"):
+                    m["saturation_status"] = "low"
 
         ranked_order = sorted(
             [m for m in merged if m.get("rank") is not None],
@@ -707,6 +746,7 @@ PAGES = [
     "Regional Insights",
     "Agnes AI",
     "Crop Growing Handbook",
+    "Mandi Cache",
     "Decision History",
     "Settings",
     "About",
@@ -720,6 +760,7 @@ ICONS = {
     "Regional Insights": "⌁",
     "Agnes AI": "✧",
     "Crop Growing Handbook": "🌱",
+    "Mandi Cache": "??",
     "Decision History": "◷",
     "Settings": "⚙",
     "About": "ⓘ",
@@ -1276,12 +1317,9 @@ elif page == "Crop Planning":
         "Crop planning workspace",
         "Update plot constraints to recalculate weather, fit scores and regional ledger profit.",
     )
-<<<<<<< HEAD
-=======
     st.info("Saving planning inputs immediately updates live Step 1–2 agronomic fit and Step 3 ledger rankings across all pages.")
     season_options = ["Kharif", "Rabi", "Summer", "Zaid"]
     cur_season = plan["season"] if plan["season"] in season_options else "Rabi"
->>>>>>> bff49ee (chore: save existing agrotrace-ai changes)
     with st.form("planning_form"):
         labels = {f["label"]: f for f in farms}
         selected_label = st.selectbox(
@@ -2018,6 +2056,36 @@ elif page == "Settings":
     st.metric("Saved farm plots", len(get_user_farms(uid)))
     st.metric("Saved planning records", len(storage.get_plans(uid)))
     st.metric("Saved decisions", len(storage.get_decisions(uid)))
+
+
+# ---------- Mandi Cache ----------
+elif page == "Mandi Cache":
+    header(
+        "MARKET CACHE",
+        "Supabase mandi_price_cache",
+        "Read-only view of synced Agmarknet price snapshots (does not alter crop scoring).",
+    )
+    try:
+        from backend.supabase_store import get_supabase_client
+
+        sb = get_supabase_client()
+        if sb is None:
+            st.warning("Supabase credentials are not set in the environment (SUPABASE_URL and key).")
+        else:
+            res = (
+                sb.table("mandi_price_cache")
+                .select("state,commodity,market,arrival_date,modal_price_inr,source_status,fetched_at")
+                .order("fetched_at", desc=True)
+                .limit(200)
+                .execute()
+            )
+            cache_rows = res.data or []
+            if cache_rows:
+                st.dataframe(pd.DataFrame(cache_rows), hide_index=True, use_container_width=True)
+            else:
+                st.info("No rows found in mandi_price_cache yet.")
+    except Exception as exc:
+        st.error(f"Could not load mandi_price_cache: {exc}")
 
 
 # ---------- Crop Growing Handbook ----------
